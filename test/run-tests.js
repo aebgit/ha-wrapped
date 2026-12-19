@@ -188,6 +188,44 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
   });
 
 
+
+  /* ---------- Temperatur ---------- */
+  await ok("analyzeTemperature: Extremwerte, Tageskategorien, Ausreißerfilter, °F", () => {
+    const h = (d, hh, min, max, mean) => ({ t: L(0, d, hh), min, max, mean });
+    const rows = [h(1, 3, -5, -2, -3.5), h(1, 14, -3, 1, -1), h(2, 14, 26, 31, 28), h(3, 15, 10, 99, 12), h(4, 12, 24, 25, 24.5), h(5, 2, -80, 5, 2)];
+    const info = { ids: ["a", "b"], unit: "°C", nameOf: (i) => i.toUpperCase(), validMin: -60, validMax: 70 };
+    const T = C.analyzeTemperature({ a: rows, b: [] }, info);
+    assert.equal(T.sensors.length, 1);
+    const s = T.sensors[0];
+    assert.equal(s.max.v, 31); assert.equal(s.min.v, -5);
+    assert.equal(T.hottest.v, 31); assert.equal(T.coldest.v, -5); assert.equal(T.coldest.name, "A");
+    assert.equal(s.hot, 1); assert.equal(s.summer, 2); assert.equal(s.frost, 1); assert.equal(s.ice, 0);
+    // °F: 31 °C = 87.8 °F zählt weiter als Hitzetag
+    const f = rows.map((r) => ({ ...r, min: r.min * 9 / 5 + 32, max: r.max * 9 / 5 + 32, mean: r.mean * 9 / 5 + 32 }));
+    const T2 = C.analyzeTemperature({ a: f }, { ...info, unit: "°F" });
+    assert.equal(T2.sensors[0].hot, 1);
+    assert.equal(C.analyzeTemperature({}, info), null);
+  });
+
+  await ok("buildReport: Temperatur über WebSocket (Slides, Ausreißer, fehlende Statistik)", async () => {
+    const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
+    const hass = createMockHass(fx);
+    const cfg = { ...C.DEFAULTS, year: Y, sections: ["temperature"], temperature_entities: ["sensor.aussen_temperatur", "sensor.wohnzimmer_temperatur", "sensor.keller_temperatur", "sensor.fehlt"] };
+    const R = await C.buildReport(hass, cfg);
+    assert.ok(R.warnings.some((w) => w.k === "no_temp_stats" && w.ids.includes("sensor.fehlt")));
+    assert.ok(R.temperature.hottest.v < 40 && R.temperature.hottest.v > 25, "Ausreißer 99 muss gefiltert sein: " + R.temperature.hottest.v);
+    assert.equal(R.temperature.hottest.name, "Außentemperatur");
+    assert.ok(R.temperature.coldest.v < 0);
+    const call = hass.calls.find((c) => c.statistic_ids && c.types && c.types.includes("max"));
+    assert.equal(call.period, "hour");
+    const slides = C.buildSlides(R, C.makeCtx(hass, cfg), cfg);
+    assert.ok(slides.length >= 5 && slides.every((s) => !/undefined|NaN/.test(s.html)));
+    console.log(`   Hoch ${R.temperature.hottest.v.toFixed(1)} °C, Tief ${R.temperature.coldest.v.toFixed(1)} °C`);
+    // ohne Auswahl: Abschnitt wird übersprungen
+    const R2 = await C.buildReport(hass, { ...C.DEFAULTS, year: Y, sections: ["temperature"], temperature_entities: [] });
+    assert.ok(!R2.temperature && R2.warnings.length === 0);
+  });
+
   /* ---------- Labels ---------- */
   await ok("Labels: Ausschluss per Entität-/Geräte-Label, ID oder Name, Energie ausgeblendet", async () => {
     const hass = {
@@ -224,7 +262,7 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
   await ok("buildReport (reichhaltige Fixture, Vorjahr) + buildSlides", async () => {
     const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
     const hass = createMockHass(fx);
-    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "energy", "automations", "backups", "uptime", "updates"], include_entities: [], exclude_entities: [] };
+    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "energy", "temperature", "automations", "backups", "uptime", "updates"], temperature_entities: ["sensor.aussen_temperatur", "sensor.wohnzimmer_temperatur"], include_entities: [], exclude_entities: [] };
     const seen = [];
     const R = await C.buildReport(hass, cfg, (ph, f) => seen.push(f));
     assert.deepEqual(R.warnings, []);
@@ -245,7 +283,7 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
       const slides = C.buildSlides(R, ctx, cfg);
       assert.equal(C.DEFAULTS.slide_duration, 5);
       slides.forEach((s) => assert.ok(s.scope && s.scope.from < s.scope.to, "Zeitraum fehlt"));
-      assert.ok(slides.length >= 16, "Slides: " + slides.length);
+      assert.ok(slides.length >= 20, "Slides: " + slides.length);
       slides.forEach((s) => assert.ok(!/undefined|NaN|\[object/.test(s.html), `Slide-HTML enthält undefined/NaN (${lang}): ` + s.html.slice(0, 200)));
     }
     console.log("   Lichter:", Math.round(R.lights.onMs / H), "h; Automationen:", R.automations.total, "; Updates:", R.updates.count, "(Ø", (R.updates.avgMs / D).toFixed(1), "d); Backups:", R.backups.count, "; Uptime:", (R.uptime.quota * 100).toFixed(3), "%");

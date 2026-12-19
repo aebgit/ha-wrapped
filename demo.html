@@ -11,7 +11,7 @@
   const year = new Date().getFullYear();
   const fx = YWMock.richFixture(year, Date.now());
   const card = document.createElement("aeb-ha-wrapped-card");
-  card.setConfig({ year, slide_duration: 6 });
+  card.setConfig({ year, slide_duration: 6, temperature_entities: ["sensor.aussen_temperatur", "sensor.wohnzimmer_temperatur", "sensor.keller_temperatur"] });
   card.hass = YWMock.createMockHass(fx);
   document.getElementById("host").appendChild(card);
 </script></body></html>

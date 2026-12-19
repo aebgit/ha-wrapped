@@ -15,7 +15,7 @@
     return {
       states: o.states, entities: o.entities || {}, areas: o.areas || {}, devices: {},
       language: o.language || "de", locale: { language: o.language || "de" }, user: { id: "u1" },
-      calls, config: { currency: "EUR" },
+      calls, config: { currency: "EUR", unit_system: { temperature: "°C" } },
       async callWS(msg) {
         calls.push(msg);
         if (msg.type === "energy/get_prefs") { if (!o.energyPrefs) throw new Error("not_found"); return o.energyPrefs; }
@@ -24,7 +24,7 @@
           const s0 = Date.parse(msg.start_time), e0 = Date.parse(msg.end_time), out = {};
           for (const id of msg.statistic_ids) {
             const rows = (o.statistics || {})[id];
-            if (rows) out[id] = rows.filter((r) => r.start >= s0 && r.start < e0).map((r) => ({ start: r.start, end: r.start + 86400000, change: r.change }));
+            if (rows) out[id] = rows.filter((r) => r.start >= s0 && r.start < e0).map((r) => ({ ...r, end: r.start + 3600000 }));
           }
           return out;
         }
@@ -217,6 +217,15 @@
     const devs = [["sensor.waermepumpe_energie", 3.2, null], ["sensor.trockner_energie", 0.8, null], ["sensor.waschmaschine_energie", 0.5, null], ["sensor.buero_energie", 1.1, null], ["sensor.pc_energie", 0.7, "sensor.buero_energie"], ["sensor.kuehlschrank_energie", 0.9, null], ["sensor.tv_energie", 0.5, null]];
     const names = { "sensor.waermepumpe_energie": "Wärmepumpe", "sensor.trockner_energie": "Trockner", "sensor.waschmaschine_energie": "Waschmaschine", "sensor.buero_energie": "Büro", "sensor.pc_energie": "PC", "sensor.kuehlschrank_energie": "Kühlschrank", "sensor.tv_energie": "Fernseher" };
     devs.forEach(([id, kwh]) => { statistics[id] = dayRows((d) => kwh * season(d) * R(0.6, 1.4)); states[id] = { state: "0", attributes: { friendly_name: names[id] } }; });
+    // Temperatur-Statistik (stündlich)
+    const hourRows = (fn) => { const rows = []; for (let t = start; t < end; t += 3600000) { const d = new Date(t); const m = fn(d); rows.push({ start: t, mean: m, min: m - R(0.1, 0.6), max: m + R(0.1, 0.6) }); } return rows; };
+    const doy = (d) => (d - new Date(d.getFullYear(), 0, 0)) / 86400000;
+    statistics["sensor.aussen_temperatur"] = hourRows((d) => 10.5 - 11 * Math.cos((2 * Math.PI * (doy(d) + 10)) / 365) + 5 * Math.sin((2 * Math.PI * (d.getHours() - 9)) / 24) + R(-1.5, 1.5));
+    statistics["sensor.wohnzimmer_temperatur"] = hourRows((d) => 21 + 1.2 * Math.sin((2 * Math.PI * (d.getHours() - 9)) / 24) + 1.5 * Math.cos((2 * Math.PI * (doy(d) - 200)) / 365) + R(-0.3, 0.3));
+    statistics["sensor.keller_temperatur"] = hourRows((d) => 13 + 4 * Math.cos((2 * Math.PI * (doy(d) - 210)) / 365) + R(-0.2, 0.2));
+    statistics["sensor.aussen_temperatur"].push({ start: start + 5 * 3600000, mean: 20, min: 20, max: 99 }); // Ausreißer, muss gefiltert werden
+    [["sensor.aussen_temperatur", "Außentemperatur"], ["sensor.wohnzimmer_temperatur", "Wohnzimmer"], ["sensor.keller_temperatur", "Keller"]].forEach(([id, name]) => { states[id] = { state: "15", attributes: { friendly_name: name, device_class: "temperature" } }; });
+    statistics["sensor.aussen_temperatur"].sort((a, b) => a.start - b.start);
     const energyPrefs = {
       energy_sources: [
         { type: "grid", flow_from: [{ stat_energy_from: "sensor.netz_bezug", stat_cost: "sensor.netz_kosten", entity_energy_price: null, number_energy_price: null }],
