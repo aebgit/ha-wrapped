@@ -190,44 +190,62 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
 
 
   /* ---------- Temperatur ---------- */
-  await ok("analyzeTemperature: Extremwerte, Tageskategorien, Ausreißerfilter, °F", () => {
+  await ok("analyzeTemperature: Gruppe, Extremwerte, Tageskategorien, Ausreißerfilter, °F", () => {
     const h = (d, hh, min, max, mean) => ({ t: L(0, d, hh), min, max, mean });
     const rows = [h(1, 3, -5, -2, -3.5), h(1, 14, -3, 1, -1), h(2, 14, 26, 31, 28), h(3, 15, 10, 99, 12), h(4, 12, 24, 25, 24.5), h(5, 2, -80, 5, 2)];
     const info = { ids: ["a", "b"], unit: "°C", nameOf: (i) => i.toUpperCase(), validMin: -60, validMax: 70 };
-    const T = C.analyzeTemperature({ a: rows, b: [] }, info);
-    assert.equal(T.sensors.length, 1);
-    const s = T.sensors[0];
-    assert.equal(s.max.v, 31); assert.equal(s.min.v, -5);
-    assert.equal(T.hottest.v, 31); assert.equal(T.coldest.v, -5); assert.equal(T.coldest.name, "A");
-    assert.equal(s.hot, 1); assert.equal(s.summer, 2); assert.equal(s.frost, 1); assert.equal(s.ice, 0);
-    // °F: 31 °C = 87.8 °F zählt weiter als Hitzetag
+    const G = C.analyzeTemperature({ a: rows, b: [] }, info);
+    assert.equal(G.sensors.length, 1);
+    assert.equal(G.hottest.v, 31); assert.equal(G.coldest.v, -5); assert.equal(G.coldest.name, "A");
+    assert.equal(G.hot, 1); assert.equal(G.summer, 2); assert.equal(G.frost, 1); assert.equal(G.ice, 0);
     const f = rows.map((r) => ({ ...r, min: r.min * 9 / 5 + 32, max: r.max * 9 / 5 + 32, mean: r.mean * 9 / 5 + 32 }));
-    const T2 = C.analyzeTemperature({ a: f }, { ...info, unit: "°F" });
-    assert.equal(T2.sensors[0].hot, 1);
+    assert.equal(C.analyzeTemperature({ a: f }, { ...info, unit: "°F" }).hot, 1);
     assert.equal(C.analyzeTemperature({}, info), null);
+    const G2 = C.analyzeTemperature({ a: [h(1, 3, 5, 8, 6)], b: [h(1, 14, 20, 27, 24)] }, info);
+    assert.equal(G2.summer, 1); assert.equal(G2.hottest.name, "B"); assert.equal(G2.coldest.name, "A");
   });
 
-  await ok("buildReport: Temperatur über WebSocket (Slides, Ausreißer, fehlende Statistik)", async () => {
+  await ok("Räume: Auflösung per ID/Name, Sensoren via Entität oder Gerät", async () => {
+    const hass = {
+      states: { "sensor.t1": { attributes: { device_class: "temperature" } }, "sensor.t2": { attributes: { device_class: "temperature" } },
+        "sensor.t3": { attributes: { device_class: "temperature" } }, "sensor.h": { attributes: { device_class: "humidity" } }, "sensor.t4": { attributes: { device_class: "temperature" } } },
+      entities: { "sensor.t1": { area_id: "a1" }, "sensor.t2": { device_id: "d1" }, "sensor.t3": { area_id: "a2" }, "sensor.h": { area_id: "a1" }, "sensor.t4": { area_id: "a1", hidden: true } },
+      devices: { d1: { area_id: "a1" } },
+      areas: { a1: { area_id: "a1", name: "Wohnzimmer" }, a2: { area_id: "a2", name: "Garten" } },
+    };
+    const { ids, missing } = await C.resolveAreaIds(hass, ["wohnzimmer", "Nirgendwo"]);
+    assert.deepEqual([...ids], ["a1"]); assert.deepEqual(missing, ["Nirgendwo"]);
+    assert.deepEqual(C.tempSensorsIn(hass, C.DEFAULTS, ids).sort(), ["sensor.t1", "sensor.t2"]);
+  });
+
+  await ok("buildReport: Temperatur innen/außen/gesamt (max. 3 Karten), Ausreißer gefiltert", async () => {
     const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
     const hass = createMockHass(fx);
-    const cfg = { ...C.DEFAULTS, year: Y, sections: ["temperature"], temperature_entities: ["sensor.aussen_temperatur", "sensor.wohnzimmer_temperatur", "sensor.keller_temperatur", "sensor.fehlt"] };
+    const cfg = { ...C.DEFAULTS, year: Y, sections: ["temperature"], temperature_rooms_indoor: ["Wohnzimmer", "keller", "Phantasie"], temperature_rooms_outdoor: ["garten"] };
     const R = await C.buildReport(hass, cfg);
-    assert.ok(R.warnings.some((w) => w.k === "no_temp_stats" && w.ids.includes("sensor.fehlt")));
-    assert.ok(R.temperature.hottest.v < 40 && R.temperature.hottest.v > 25, "Ausreißer 99 muss gefiltert sein: " + R.temperature.hottest.v);
-    assert.equal(R.temperature.hottest.name, "Außentemperatur");
-    assert.ok(R.temperature.coldest.v < 0);
+    assert.ok(R.warnings.some((w) => w.k === "area_missing"));
+    const T = R.temperature;
+    assert.equal(T.indoor.sensors.length, 2); assert.equal(T.outdoor.sensors.length, 1); assert.equal(T.total.sensors.length, 3);
+    assert.ok(T.outdoor.hottest.v < 40 && T.outdoor.hottest.v > 25, "Ausreißer 99 gefiltert: " + T.outdoor.hottest.v);
+    assert.ok(T.outdoor.coldest.v < 0 && T.indoor.coldest.v > 5);
+    assert.ok(T.total.hottest.v >= T.outdoor.hottest.v - 1e-9 && T.total.coldest.v <= T.outdoor.coldest.v + 1e-9);
     const call = hass.calls.find((c) => c.statistic_ids && c.types && c.types.includes("max"));
     assert.equal(call.period, "hour");
-    const slides = C.buildSlides(R, C.makeCtx(hass, cfg), cfg);
-    assert.ok(slides.length >= 5 && slides.every((s) => !/undefined|NaN/.test(s.html)));
-    console.log(`   Hoch ${R.temperature.hottest.v.toFixed(1)} °C, Tief ${R.temperature.coldest.v.toFixed(1)} °C`);
-    // ohne Auswahl: Abschnitt wird übersprungen
-    const R2 = await C.buildReport(hass, { ...C.DEFAULTS, year: Y, sections: ["temperature"], temperature_entities: [] });
-    assert.ok(!R2.temperature && R2.warnings.length === 0);
+    const slides = C.buildSlides(R, C.makeCtx(hass, cfg), cfg).filter((s) => /Temperatur ·|Temperature ·/.test(s.html));
+    assert.equal(slides.length, 3, "genau 3 Temperatur-Karten");
+    assert.ok(slides.every((s) => !/undefined|NaN/.test(s.html)));
+    console.log(`   außen ${T.outdoor.coldest.v.toFixed(0)}…${T.outdoor.hottest.v.toFixed(0)} °C, innen ${T.indoor.coldest.v.toFixed(0)}…${T.indoor.hottest.v.toFixed(0)} °C`);
+    const R2 = await C.buildReport(hass, { ...cfg, temperature_rooms_indoor: [] });
+    assert.ok(R2.temperature.outdoor && !R2.temperature.indoor && !R2.temperature.total);
+    assert.equal(C.buildSlides(R2, C.makeCtx(hass, cfg), cfg).filter((s) => /Temperatur ·/.test(s.html)).length, 1);
+    const R3 = await C.buildReport(hass, { ...cfg, temperature_rooms_indoor: [], temperature_rooms_outdoor: [] });
+    assert.ok(!R3.temperature && R3.warnings.length === 0);
+    const R4 = await C.buildReport(hass, { ...cfg, temperature_rooms_indoor: ["Küche"], temperature_rooms_outdoor: [] });
+    assert.ok(R4.warnings.some((w) => w.k === "no_temp_sensors"));
   });
 
   /* ---------- Labels ---------- */
-  await ok("Labels: Ausschluss per Entität-/Geräte-Label, ID oder Name, Energie ausgeblendet", async () => {
+  await ok("Labels: Ausschluss per Entität-/Geräte-Label, ID oder Name, Energie unberührt", async () => {
     const hass = {
       states: { "light.a": { attributes: {} }, "light.b": { attributes: {} }, "light.c": { attributes: {} }, "switch.d": { attributes: {} } },
       entities: { "light.b": { labels: ["privat"] }, "light.c": { device_id: "dev1" }, "switch.d": { labels: ["x"] } },
@@ -242,11 +260,11 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
     // Registry nicht verfügbar -> Eintrag gilt als ID
     const h2 = { ...hass, labels: undefined, callWS: async () => { throw new Error("denied"); } };
     assert.deepEqual([...(await C.resolveLabelIds(h2, ["privat"])).ids], ["privat"]);
-    // Energie: ausgeschlossenes Gerät erscheint nicht in der Liste, zählt aber als erfasst
+    // Energie ist vom Ignorieren NICHT betroffen: Gerät "b" bleibt in der Stromfresser-Liste
     const rows = (c) => [{ t: L(0, 1), change: c }];
     const prefs = { energy_sources: [{ type: "grid", flow_from: [{ stat_energy_from: "imp" }] }], device_consumption: [{ stat_consumption: "a" }, { stat_consumption: "b" }] };
     const E = C.analyzeEnergy(prefs, { imp: rows(100), a: rows(30), b: rows(50) }, { nameOf: (i) => i, priceOf: () => null, units: {}, startMs: start, endMs: yEnd, isExcluded: (id) => id === "b" });
-    assert.deepEqual(E.devices.map((d) => d.name), ["a"]); approx(E.untracked, 20, 1e-9);
+    assert.deepEqual(E.devices.map((d) => d.name), ["b", "a"]); approx(E.untracked, 20, 1e-9);
     // End-to-End: Label-Ausschluss in buildReport
     const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
     fx.entities["light.flur"] = { labels: ["ignore"] };
@@ -262,7 +280,7 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
   await ok("buildReport (reichhaltige Fixture, Vorjahr) + buildSlides", async () => {
     const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
     const hass = createMockHass(fx);
-    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "energy", "temperature", "automations", "backups", "uptime", "updates"], temperature_entities: ["sensor.aussen_temperatur", "sensor.wohnzimmer_temperatur"], include_entities: [], exclude_entities: [] };
+    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "energy", "temperature", "automations", "backups", "uptime", "updates"], temperature_rooms_indoor: ["living"], temperature_rooms_outdoor: ["garten"], include_entities: [], exclude_entities: [] };
     const seen = [];
     const R = await C.buildReport(hass, cfg, (ph, f) => seen.push(f));
     assert.deepEqual(R.warnings, []);

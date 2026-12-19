@@ -70,7 +70,7 @@
     const timelines = {};
     const states = {};
     const entities = {};
-    const areas = { living: { name: "Wohnzimmer" }, kitchen: { name: "Küche" }, bed: { name: "Schlafzimmer" }, hall: { name: "Flur" } };
+    const areas = { living: { name: "Wohnzimmer" }, kitchen: { name: "Küche" }, bed: { name: "Schlafzimmer" }, hall: { name: "Flur" }, garten: { name: "Garten" }, keller: { name: "Keller" } };
     const add = (id, name, extra) => {
       states[id] = { state: "off", attributes: { friendly_name: name, ...(extra || {}) } };
       timelines[id] = [];
@@ -226,6 +226,9 @@
     statistics["sensor.aussen_temperatur"].push({ start: start + 5 * 3600000, mean: 20, min: 20, max: 99 }); // Ausreißer, muss gefiltert werden
     [["sensor.aussen_temperatur", "Außentemperatur"], ["sensor.wohnzimmer_temperatur", "Wohnzimmer"], ["sensor.keller_temperatur", "Keller"]].forEach(([id, name]) => { states[id] = { state: "15", attributes: { friendly_name: name, device_class: "temperature" } }; });
     statistics["sensor.aussen_temperatur"].sort((a, b) => a.start - b.start);
+    entities["sensor.aussen_temperatur"] = { area_id: "garten" };
+    entities["sensor.wohnzimmer_temperatur"] = { area_id: "living" };
+    entities["sensor.keller_temperatur"] = { area_id: "keller" };
     const energyPrefs = {
       energy_sources: [
         { type: "grid", flow_from: [{ stat_energy_from: "sensor.netz_bezug", stat_cost: "sensor.netz_kosten", entity_energy_price: null, number_energy_price: null }],

@@ -11,7 +11,7 @@ Ein Jahresrückblick für dein Home Assistant Dashboard im Stil von „Spotify W
 |---|---|
 | 💡 Lichter & 🔌 Schalter | Laufzeit gesamt/pro Tag, Top-5, Lieblingsstunde, hellster Raum, längste Dauer am Stück, Schaltvorgänge, Rekordtag, nie benutzte Geräte |
 | ⚡ Energie | Netzbezug, Kosten, Tages-/Monatsrekord, Solar (Autarkie, Eigenverbrauch, Einspeisung), Stromfresser-Top-5 mit Geräte-Hierarchie, nicht zugeordneter Verbrauch, Gas & Wasser |
-| 🌡️ Temperaturen | Heißester/kältester Moment (mit Zeitpunkt), Vergleich der gewählten Sensoren, Sommer-/Hitze-/Frost-/Eistage |
+| 🌡️ Temperaturen | Bis zu 3 Karten: **Innen**, **Außen**, **Gesamt** – Höchst-/Tiefstwert mit Sensor und Zeitpunkt, Durchschnitt, außen zusätzlich Sommer-/Hitze-/Frost-/Eistage |
 | 🤖 Automationen | Auslösungen gesamt/pro Tag, Top-Automationen, Rekordtag, erste Auslösung des Jahres, nie gelaufene Automationen |
 | 🛡️ Backups | Anzahl (auto/manuell), Gesamtgröße, größtes Backup, längste Pause, verschlüsselt, erfolgreiche/fehlgeschlagene Läufe |
 | 🟢 Uptime | Verfügbarkeit in %, Neustarts, längste Laufzeit, Ø zwischen Neustarts |
@@ -57,9 +57,10 @@ Die Card zeigt eine Vorschaukachel; Tippen öffnet den Rückblick als Vollbild-S
 | `language` | `auto` | `auto`, `de`, `en` |
 | `sections` | alle | Liste aus `lights`, `switches`, `energy`, `temperature`, `automations`, `backups`, `uptime`, `updates` |
 | `include_entities` | – | Nur diese Lichter/Schalter (Wildcards `*` möglich) |
-| `exclude_entities` | – | Entitäten ausschließen (Wildcards, gilt auch für Automationen/Updates) |
-| `exclude_labels` | – | Geräte/Entitäten mit diesen **Labels** werden überall ausgeschlossen (Label-Name oder -ID) |
-| `temperature_entities` | – | Temperatursensoren für die Extremwerte (im Karteneditor auswählbar) |
+| `exclude_entities` | – | **Ignorieren:** einzelne Entitäten (Wildcards `*` möglich). Wirkt auf Schaltvorgänge, Einschaltdauer, Automationen, Updates – **nicht** auf Energie |
+| `exclude_labels` | – | **Ignorieren:** Geräte/Entitäten mit diesen **Labels** (Name oder ID). Gleicher Geltungsbereich wie oben – **nicht** Energie |
+| `temperature_rooms_indoor` | – | Innenräume: alle Thermometer (`device_class: temperature`) in diesen Räumen bilden die Karte „Innen“ (Raum-Name oder -ID) |
+| `temperature_rooms_outdoor` | – | Außenbereiche: bilden die Karte „Außen“. Gibt es innen und außen, kommt „Gesamt“ dazu |
 | `temperature_valid_min` / `temperature_valid_max` | `-60` / `70` | Gültiger Bereich in °C – Messwerte außerhalb (Sensorfehler) werden ignoriert |
 | `exclude_groups` | `true` | Licht-/Schaltergruppen ignorieren (sonst doppelt gezählt) |
 | `include_hidden` | `false` | Versteckte/Diagnose-Entitäten einbeziehen |
@@ -85,7 +86,7 @@ exclude_labels:
   - privat
 ```
 
-Der Ausschluss gilt für Lichter, Schalter, Automationen, Updates und Energie-Geräte. Ein Label am Gerät gilt für alle seine Entitäten. Ausgeschlossene Energie-Geräte erscheinen nicht in der Stromfresser-Liste, ihr Verbrauch bleibt aber in den Gesamtsummen und wird nicht als „nicht zugeordnet“ gezählt. Wird ein Label nicht gefunden, steht ein Hinweis auf dem letzten Slide.
+**Was wird ignoriert?** Ignorierte Geräte zählen nicht bei **Anzahl der Schaltvorgänge** und **Einschaltdauer** (Lichter/Schalter) und außerdem nicht bei Automationen und Updates. Der **Energieverbrauch ist ausdrücklich nicht betroffen**: Ein ignoriertes Gerät erscheint weiterhin in der Stromfresser-Liste und in den Energie-Summen. Ein Label am Gerät gilt für alle seine Entitäten. Wird ein Label nicht gefunden, steht ein Hinweis auf dem letzten Slide.
 
 Beispiel:
 
@@ -101,7 +102,7 @@ sections: [lights, switches, automations, updates]
 
 ## Voraussetzungen & Grenzen
 
-- **Temperatur:** Es werden nur die Sensoren ausgewertet, die du in `temperature_entities` auswählst. Grundlage ist die **Langzeitstatistik** (stündliche Min/Max/Mittel-Werte) – der Sensor braucht `state_class: measurement`, und lange Recorder-Aufbewahrung ist nicht nötig. Sommertage (≥ 25 °C), Hitzetage (≥ 30 °C), Frosttage (Tagestief < 0 °C) und Eistage (Tageshoch < 0 °C) werden pro Sensor gezählt; für Innenräume sind diese Zahlen naturgemäß uninteressant.
+- **Temperatur:** Du gibst Räume an (im Karteneditor per Raumauswahl), und alle dortigen Thermometer werden genutzt – egal ob die Entität oder ihr Gerät dem Raum zugeordnet ist. Grundlage ist die **Langzeitstatistik** (stündliche Min/Max/Mittel-Werte); der Sensor braucht `state_class: measurement`, eine lange Recorder-Aufbewahrung ist nicht nötig. Sommertage (≥ 25 °C), Hitzetage (≥ 30 °C), Frosttage (Tagestief < 0 °C) und Eistage (Tageshoch < 0 °C) werden über alle Außen-Thermometer zusammengefasst.
 
 - **Energie:** nutzt die Konfiguration des Energie-Dashboards (`energy/get_prefs`) und die **Langzeitstatistik** – dafür ist *keine* lange Recorder-Aufbewahrung nötig. Geräte mit `included_in_stat` werden nicht doppelt gezählt. Kosten kommen aus dem Kosten-Sensor, sonst aus festem/Entitäts-Preis des Dashboards, sonst aus `energy_price_per_kwh`.
 

@@ -30,7 +30,8 @@
     backup_event_entity: "event.backup_automatic_backup",
     restart_downtime_minutes: 3,
     energy_price_per_kwh: null,
-    temperature_entities: [],
+    temperature_rooms_indoor: [],
+    temperature_rooms_outdoor: [],
     temperature_valid_min: -60,
     temperature_valid_max: 70,
     automation_seconds_saved: 10,
@@ -734,7 +735,6 @@
       name: d.name || info.nameOf(d.stat_consumption),
       parent: d.included_in_stat || null,
       kwh: sumOf(d.stat_consumption),
-      hidden: !!(info.isExcluded && info.isExcluded(d.stat_consumption)),
     }));
     const idSet = new Set(devs.map((d) => d.id));
     const topLevel = devs.filter((d) => !d.parent || !idSet.has(d.parent));
@@ -742,7 +742,7 @@
     E.untracked = Math.max(0, (E.home || E.tracked) - E.tracked);
     E.avgPrice = E.cost != null && E.imp > 0 ? E.cost / E.imp : null;
     E.devices = devs
-      .filter((d) => d.kwh > 0 && !d.hidden)
+      .filter((d) => d.kwh > 0)
       .sort((a, b) => b.kwh - a.kwh)
       .slice(0, 8)
       .map((d) => ({ name: d.name, kwh: d.kwh, child: !!(d.parent && idSet.has(d.parent)) }));
@@ -756,18 +756,18 @@
   /* Auswertung: Temperatur-Extreme (Langzeitstatistik, stündlich)       */
   /* ------------------------------------------------------------------ */
 
+  /** Wertet EINE Gruppe von Thermometern aus (innen, außen oder alle). */
   function analyzeTemperature(stats, info) {
     const toC = (v) => (info.unit === "°F" ? ((v - 32) * 5) / 9 : v);
     const ok = (v) => Number.isFinite(v) && toC(v) >= info.validMin && toC(v) <= info.validMax;
     const sensors = [];
+    const days = {};
+    let msum = 0;
+    let mcnt = 0;
     for (const id of info.ids) {
-      const rows = stats[id] || [];
       let mn = null;
       let mx = null;
-      let msum = 0;
-      let mcnt = 0;
-      const days = {};
-      for (const r of rows) {
+      for (const r of stats[id] || []) {
         const vmin = ok(r.min) ? r.min : null;
         const vmax = ok(r.max) ? r.max : null;
         if (vmin != null && (!mn || vmin < mn.v)) mn = { v: vmin, t: r.t };
@@ -778,27 +778,68 @@
         if (vmin != null) d.min = Math.min(d.min, vmin);
         if (vmax != null) d.max = Math.max(d.max, vmax);
       }
-      if (!mn && !mx) continue;
-      let hot = 0, summer = 0, frost = 0, ice = 0, n = 0;
-      for (const d of Object.values(days)) {
-        n++;
-        const dmax = d.max === -Infinity ? null : toC(d.max);
-        const dmin = d.min === Infinity ? null : toC(d.min);
-        if (dmax != null) { if (dmax >= 30) hot++; if (dmax >= 25) summer++; if (dmax < 0) ice++; }
-        if (dmin != null && dmin < 0) frost++;
-      }
-      sensors.push({ id, name: info.nameOf(id), min: mn, max: mx, mean: mcnt ? msum / mcnt : null, hot, summer, frost, ice, days: n });
+      if (mn || mx) sensors.push({ id, name: info.nameOf(id), min: mn, max: mx });
     }
     if (!sensors.length) return null;
-    const pick = (key, better) => sensors.filter((s) => s[key]).reduce((m, s) => (!m || better(s[key].v, m[key].v) ? s : m), null);
-    const h = pick("max", (a, b) => a > b);
-    const c = pick("min", (a, b) => a < b);
+    let hot = 0, summer = 0, frost = 0, ice = 0, n = 0;
+    for (const d of Object.values(days)) {
+      n++;
+      const dmax = d.max === -Infinity ? null : toC(d.max);
+      const dmin = d.min === Infinity ? null : toC(d.min);
+      if (dmax != null) { if (dmax >= 30) hot++; if (dmax >= 25) summer++; if (dmax < 0) ice++; }
+      if (dmin != null && dmin < 0) frost++;
+    }
+    const pick = (key, better) => sensors.filter((x) => x[key]).reduce((m, x) => (!m || better(x[key].v, m[key].v) ? x : m), null);
+    const h = pick("max", (a, c) => a > c);
+    const c = pick("min", (a, c2) => a < c2);
     return {
       unit: info.unit,
-      sensors,
-      hottest: h ? { id: h.id, name: h.name, v: h.max.v, t: h.max.t } : null,
-      coldest: c ? { id: c.id, name: c.name, v: c.min.v, t: c.min.t } : null,
+      sensors: sensors.map((x) => ({ id: x.id, name: x.name })),
+      hottest: h ? { name: h.name, v: h.max.v, t: h.max.t } : null,
+      coldest: c ? { name: c.name, v: c.min.v, t: c.min.t } : null,
+      mean: mcnt ? msum / mcnt : null,
+      hot, summer, frost, ice, days: n,
     };
+  }
+
+  /** Wandelt Räume (Bereichs-ID oder Name) in Bereichs-IDs um. */
+  async function resolveAreaIds(hass, wanted) {
+    const ids = new Set();
+    const missing = [];
+    if (!wanted.length) return { ids, missing };
+    let regs = hass.areas;
+    if (!regs || !Object.keys(regs).length) {
+      try { regs = await hass.callWS({ type: "config/area_registry/list" }); } catch (e) { regs = null; }
+    }
+    const list = regs
+      ? Array.isArray(regs) ? regs.map((a) => ({ id: a.area_id, name: a.name })) : Object.entries(regs).map(([k, a]) => ({ id: a.area_id || k, name: a.name }))
+      : [];
+    for (const w of wanted) {
+      const key = String(w).trim().toLowerCase();
+      const hit = list.filter((a) => String(a.id).toLowerCase() === key || String(a.name || "").toLowerCase() === key);
+      if (hit.length) hit.forEach((a) => ids.add(a.id));
+      else if (list.length) missing.push(w);
+      else ids.add(String(w));
+    }
+    return { ids, missing };
+  }
+
+  function areaIdOf(hass, id) {
+    const e = hass.entities && hass.entities[id];
+    if (!e) return null;
+    return e.area_id || (e.device_id && hass.devices && hass.devices[e.device_id] ? hass.devices[e.device_id].area_id : null) || null;
+  }
+
+  /** Alle Temperatur-Sensoren, die in den angegebenen Räumen stehen. */
+  function tempSensorsIn(hass, cfg, areaIds) {
+    if (!areaIds.size) return [];
+    return Object.keys(hass.states).filter((id) => {
+      if (!id.startsWith("sensor.") || hass.states[id].attributes.device_class !== "temperature") return false;
+      const reg = hass.entities && hass.entities[id];
+      if (reg && !cfg.include_hidden && (reg.hidden || reg.entity_category)) return false;
+      const a = areaIdOf(hass, id);
+      return !!a && areaIds.has(a);
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -885,7 +926,7 @@
     const phases = [];
     if (want.has("lights") || want.has("switches")) phases.push(["onoff", "Lichter & Schalter", "Lights & switches"]);
     if (want.has("energy")) phases.push(["energy", "Energie", "Energy"]);
-    if (want.has("temperature") && cfg.temperature_entities.length) phases.push(["temperature", "Temperaturen", "Temperatures"]);
+    if (want.has("temperature") && (cfg.temperature_rooms_indoor.length || cfg.temperature_rooms_outdoor.length)) phases.push(["temperature", "Temperaturen", "Temperatures"]);
     if (want.has("automations")) phases.push(["automations", "Automationen", "Automations"]);
     if (want.has("updates")) phases.push(["updates", "Updates", "Updates"]);
     if (want.has("uptime")) phases.push(["uptime", "Uptime", "Uptime"]);
@@ -940,24 +981,38 @@
               },
               fallbackPrice: cfg.energy_price_per_kwh != null ? Number(cfg.energy_price_per_kwh) : null,
               currency: (hass.config && hass.config.currency) || "EUR",
-              isExcluded: (id) => hasExcludedLabel(hass, id, cfg._labelIds),
               units, startMs, endMs,
             });
           }
         } else if (ph[0] === "temperature") {
           const unit = (hass.config && hass.config.unit_system && hass.config.unit_system.temperature) || "°C";
-          const ids = cfg.temperature_entities;
-          const { stats, failed, jobs } = await fetchStatistics(hass, ids, startMs, endMs, cfg.concurrency, prog(pi), {
-            period: "hour", types: ["min", "max", "mean"], units: { temperature: unit },
-          });
-          if (failed) R.warnings.push({ k: "failed", n: failed, of: jobs, what: "temperature" });
-          const missingStats = ids.filter((id) => !(stats[id] && stats[id].length));
-          if (missingStats.length) R.warnings.push({ k: "no_temp_stats", ids: missingStats });
-          R.temperature = analyzeTemperature(stats, {
-            ids, unit,
-            nameOf: (id) => (hass.states[id] && hass.states[id].attributes.friendly_name) || id,
-            validMin: Number(cfg.temperature_valid_min), validMax: Number(cfg.temperature_valid_max),
-          });
+          const rin = await resolveAreaIds(hass, cfg.temperature_rooms_indoor);
+          const rout = await resolveAreaIds(hass, cfg.temperature_rooms_outdoor);
+          [...rin.missing, ...rout.missing].forEach((r) => R.warnings.push({ k: "area_missing", label: r }));
+          const inIds = tempSensorsIn(hass, cfg, rin.ids);
+          const outIds = tempSensorsIn(hass, cfg, rout.ids).filter((id) => !inIds.includes(id));
+          const allIds = [...inIds, ...outIds];
+          if (!allIds.length) {
+            R.warnings.push({ k: "no_temp_sensors" });
+          } else {
+            const { stats, failed, jobs } = await fetchStatistics(hass, allIds, startMs, endMs, cfg.concurrency, prog(pi), {
+              period: "hour", types: ["min", "max", "mean"], units: { temperature: unit },
+            });
+            if (failed) R.warnings.push({ k: "failed", n: failed, of: jobs, what: "temperature" });
+            const noStats = allIds.filter((id) => !(stats[id] && stats[id].length));
+            if (noStats.length) R.warnings.push({ k: "no_temp_stats", ids: noStats });
+            const base = {
+              unit,
+              nameOf: (id) => (hass.states[id] && hass.states[id].attributes.friendly_name) || id,
+              validMin: Number(cfg.temperature_valid_min), validMax: Number(cfg.temperature_valid_max),
+            };
+            const group = (ids) => (ids.length ? analyzeTemperature(stats, { ...base, ids }) : null);
+            const indoor = group(inIds);
+            const outdoor = group(outIds);
+            R.temperature = indoor || outdoor
+              ? { unit, indoor, outdoor, total: indoor && outdoor ? group(allIds) : null }
+              : null;
+          }
         } else if (ph[0] === "automations") {
           const ids = pickEntities(hass, cfg, "automation", false);
           if (ids.length) {
@@ -1310,60 +1365,53 @@
       }
     }
 
-    /* Temperatur */
+    /* Temperatur: max. 3 Karten (innen, außen, gesamt) */
     const T = R.temperature;
     if (T) {
       scope = yearScope;
-      const dkey = (t) => `${F.date(t)}, ${F.time(t)}`;
       const unit = T.unit;
-      if (T.hottest) {
+      const dkey = (t) => `${F.date(t)}, ${F.time(t)}`;
+      const deg = (v) => `${F.n(v)} ${unit}`;
+      const names = (G) => {
+        const n = G.sensors.map((x) => x.name);
+        return n.length > 4 ? `${n.slice(0, 4).join(", ")} +${n.length - 4}` : n.join(", ");
+      };
+      const duo = (G) => `<div class="duo rise" style="--i:2">
+          <div class="d"><div class="dl">🔥 ${esc(tr("Höchstwert", "High"))}</div>
+            <div class="dv"><span class="count" data-v="${Math.round(G.hottest.v) || 0}" data-d="0">0</span><small>${esc(unit)}</small></div>
+            <div class="ds">${esc(G.hottest.name)}<br>${esc(dkey(G.hottest.t))}</div></div>
+          <div class="d"><div class="dl">🧊 ${esc(tr("Tiefstwert", "Low"))}</div>
+            <div class="dv"><span class="count" data-v="${Math.round(G.coldest.v) || 0}" data-d="0">0</span><small>${esc(unit)}</small></div>
+            <div class="ds">${esc(G.coldest.name)}<br>${esc(dkey(G.coldest.t))}</div></div>
+        </div>`;
+      const card = (theme, title, G, tileList) => {
+        if (!G || !G.hottest || !G.coldest) return;
         push(
-          5,
-          `${kick(tr("Temperatur-Extreme", "Temperature extremes"))}
-           ${line(tr("Heißester Moment des Jahres:", "Hottest moment of the year:"), 1)}
-           ${big(T.hottest.v, 1, unit)}
-           ${line(`🔥 ${b(T.hottest.name)}<br>${esc(dkey(T.hottest.t))}`, 3)}`
+          theme,
+          `${kick(`${tr("Temperatur", "Temperature")} · ${title}`)}
+           ${line(tr(`${b(F.n(G.sensors.length) + (G.sensors.length === 1 ? " Thermometer" : " Thermometer"))}: ${esc(names(G))}`, `${b(F.n(G.sensors.length) + (G.sensors.length === 1 ? " thermometer" : " thermometers"))}: ${esc(names(G))}`), 1, "dim")}
+           ${duo(G)}
+           ${tiles(tileList, 3)}`
         );
-      }
-      if (T.coldest) {
-        const same = T.hottest && T.hottest.id === T.coldest.id;
-        push(
-          2,
-          `${kick(tr("Temperatur-Extreme", "Temperature extremes"))}
-           ${line(tr("Kältester Moment des Jahres:", "Coldest moment of the year:"), 1)}
-           ${big(T.coldest.v, 1, unit)}
-           ${line(`🧊 ${b(T.coldest.name)}<br>${esc(dkey(T.coldest.t))}`, 3)}
-           ${same ? line(tr(`Zwischen Hoch und Tief lagen ${b(F.n(T.hottest.v - T.coldest.v, 1) + " " + unit)}.`, `Between high and low: ${b(F.n(T.hottest.v - T.coldest.v, 1) + " " + unit)}.`), 4, "dim") : ""}`
-        );
-      }
-      if (T.sensors.length > 1) {
-        const items = T.sensors
-          .filter((x) => x.min && x.max)
-          .map((x) => ({ name: x.name, v: x.max.v - x.min.v, x }))
-          .sort((a, c) => c.v - a.v)
-          .slice(0, 6);
-        push(
-          6,
-          `${kick(tr("Deine Sensoren im Vergleich", "Your sensors compared"))}
-           ${line(tr("Tiefst- und Höchstwerte:", "Lows and highs:"), 1)}
-           ${list(items, (x) => `${F.n(x.x.min.v, 1)} … ${F.n(x.x.max.v, 1)} ${unit}`, 2)}
-           ${line(tr("Balken = Spannweite zwischen Tief und Hoch", "Bars = range between low and high"), 9, "dim fine")}`
-        );
-      }
-      const dayS = T.sensors.filter((x) => x.summer + x.hot + x.frost + x.ice > 0).sort((a, c) => c.summer + c.frost - (a.summer + a.frost))[0];
-      if (dayS) {
-        push(
-          8,
-          `${kick(tr("Hitze & Frost", "Heat & frost"))}
-           ${line(tr(`Am Sensor ${b(dayS.name)} gab es:`, `At sensor ${b(dayS.name)} there were:`), 1)}
-           ${tiles([
-             [F.n(dayS.summer), tr("Sommertage (≥ 25 °C)", "Summer days (≥ 25 °C)")],
-             [F.n(dayS.hot), tr("Hitzetage (≥ 30 °C)", "Hot days (≥ 30 °C)")],
-             [F.n(dayS.frost), tr("Frosttage (< 0 °C)", "Frost days (< 0 °C)")],
-             [F.n(dayS.ice), tr("Eistage (max. < 0 °C)", "Ice days (max < 0 °C)")],
-           ], 2)}
-           ${line(tr("Tage mit Messwerten: ", "Days with data: ") + F.n(dayS.days), 7, "dim fine")}`
-        );
+      };
+      const meanTile = (G) => [G.mean != null ? deg(G.mean) : "–", tr("Durchschnitt", "Average")];
+      card(6, tr("Innen", "Indoors"), T.indoor, T.indoor ? [
+        meanTile(T.indoor),
+        [deg(T.indoor.hottest.v - T.indoor.coldest.v), tr("Spannweite", "Range")],
+      ] : []);
+      card(5, tr("Außen", "Outdoors"), T.outdoor, T.outdoor ? [
+        meanTile(T.outdoor),
+        [F.n(T.outdoor.summer), tr("Sommertage (≥ 25 °C)", "Summer days (≥ 25 °C)")],
+        [F.n(T.outdoor.hot), tr("Hitzetage (≥ 30 °C)", "Hot days (≥ 30 °C)")],
+        [F.n(T.outdoor.frost), tr("Frosttage (< 0 °C)", "Frost days (< 0 °C)")],
+        [F.n(T.outdoor.ice), tr("Eistage (max. < 0 °C)", "Ice days (max < 0 °C)")],
+      ] : []);
+      if (T.total && T.indoor && T.outdoor) {
+        card(2, tr("Gesamt", "Overall"), T.total, [
+          [T.indoor.mean != null ? deg(T.indoor.mean) : "–", tr("Ø innen", "Avg. indoors")],
+          [T.outdoor.mean != null ? deg(T.outdoor.mean) : "–", tr("Ø außen", "Avg. outdoors")],
+          [deg(T.total.hottest.v - T.total.coldest.v), tr("Spannweite gesamt", "Total range")],
+        ]);
       }
     }
 
@@ -1491,6 +1539,8 @@
       .map((w) => {
         if (w.k === "no_backup") return tr("Backups: keine Berechtigung oder Backup-Integration fehlt.", "Backups: no permission or backup integration missing.");
         if (w.k === "label_missing") return tr(`Label „${w.label}“ wurde nicht gefunden – es wird nichts ausgeschlossen.`, `Label “${w.label}” not found – nothing is excluded.`);
+        if (w.k === "area_missing") return tr(`Raum „${w.label}“ wurde nicht gefunden.`, `Room “${w.label}” not found.`);
+        if (w.k === "no_temp_sensors") return tr("Temperatur: In den gewählten Räumen wurden keine Temperatursensoren gefunden.", "Temperature: no temperature sensors found in the selected rooms.");
         if (w.k === "no_temp_stats") return tr(`Temperatur: keine Langzeitstatistik für ${w.ids.join(", ")} (Sensor braucht state_class: measurement).`, `Temperature: no long-term statistics for ${w.ids.join(", ")} (sensor needs state_class: measurement).`);
         if (w.k === "no_energy") return tr("Energie: Energie-Dashboard ist nicht konfiguriert.", "Energy: Energy dashboard is not configured.");
         if (w.k === "no_uptime") return tr("Uptime: keine Uptime-Entität gefunden (Integration „Uptime“ hinzufügen).", "Uptime: no uptime entity found (add the “Uptime” integration).");
@@ -1597,6 +1647,12 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .per{position:absolute;left:20px;right:20px;bottom:16px;z-index:3;display:flex;flex-direction:column;align-items:flex-start;gap:4px;pointer-events:none}
 .per b{background:rgba(0,0,0,.32);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,.35);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:800}
 .per small{font-size:11px;opacity:.9;padding-left:4px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.duo .d{background:rgba(255,255,255,.14);border-radius:16px;padding:12px}
+.duo .dl{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;opacity:.85}
+.duo .dv{font-size:46px;font-weight:900;line-height:1.1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.duo .dv small{font-size:16px;font-weight:800;color:var(--hi);margin-left:3px;letter-spacing:0}
+.duo .ds{font-size:12px;line-height:1.35;opacity:.9;overflow-wrap:anywhere}
 .rise{opacity:0;transform:translateY(16px)}
 .slide.active .rise{animation:rise .6s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:calc(var(--i,0)*.12s + .1s)}
 .slide.active .rank i{transform:scaleX(1);transition:transform 1s cubic-bezier(.2,.8,.2,1) calc(var(--i,0)*.12s + .4s)}
@@ -1635,14 +1691,24 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
         title: de ? "Titel" : "Title",
         year: de ? "Jahr" : "Year",
         sections: de ? "Bereiche" : "Sections",
-        exclude_entities: de ? "Entitäten ausschließen" : "Exclude entities",
-        exclude_labels: de ? "Geräte mit diesen Labels ausschließen" : "Exclude devices with these labels",
+        exclude_entities: de ? "Ignorieren: einzelne Entitäten" : "Ignore: single entities",
+        exclude_labels: de ? "Ignorieren: Geräte mit diesen Labels" : "Ignore: devices with these labels",
         uptime_entity: de ? "Uptime-Entität" : "Uptime entity",
-        temperature_entities: de ? "Temperatursensoren (Extremwerte)" : "Temperature sensors (extremes)",
+        temperature_rooms_indoor: de ? "Temperatur: Innenräume" : "Temperature: indoor rooms",
+        temperature_rooms_outdoor: de ? "Temperatur: Außenbereiche" : "Temperature: outdoor areas",
         slide_duration: de ? "Sekunden pro Slide" : "Seconds per slide",
         language: de ? "Sprache" : "Language",
       };
       const opt = (v, d, e) => ({ value: v, label: de ? d : e });
+      const ignoreHelp = de
+        ? "Ignorierte Geräte zählen NICHT bei Schaltvorgängen und Einschaltdauer (Lichter/Schalter) sowie bei Automationen und Updates. Der Energieverbrauch bleibt unverändert."
+        : "Ignored devices are NOT counted for switch events and on-time (lights/switches), automations and updates. Energy consumption is not affected.";
+      const H = {
+        exclude_entities: ignoreHelp,
+        exclude_labels: ignoreHelp,
+        temperature_rooms_indoor: de ? "Alle Thermometer in diesen Räumen bilden die Karte „Innen“." : "All thermometers in these rooms form the “Indoors” card.",
+        temperature_rooms_outdoor: de ? "Alle Thermometer in diesen Räumen bilden die Karte „Außen“. Gibt es beides, kommt eine Karte „Gesamt“ dazu." : "All thermometers in these rooms form the “Outdoors” card. If both exist, an “Overall” card is added.",
+      };
       return {
         schema: [
           { name: "title", selector: { text: {} } },
@@ -1662,7 +1728,8 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
           },
           { name: "exclude_entities", selector: { entity: { multiple: true, filter: [{ domain: ["light", "switch", "automation", "update"] }] } } },
           { name: "exclude_labels", selector: { label: { multiple: true } } },
-          { name: "temperature_entities", selector: { entity: { multiple: true, filter: [{ domain: "sensor", device_class: "temperature" }] } } },
+          { name: "temperature_rooms_indoor", selector: { area: { multiple: true } } },
+          { name: "temperature_rooms_outdoor", selector: { area: { multiple: true } } },
           { name: "uptime_entity", selector: { entity: { filter: [{ domain: "sensor" }] } } },
           { name: "slide_duration", selector: { number: { min: 2, max: 60, step: 1, mode: "slider", unit_of_measurement: "s" } } },
           {
@@ -1671,6 +1738,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
           },
         ],
         computeLabel: (s) => L[s.name] || s.name,
+        computeHelper: (s) => H[s.name] || "",
       };
     }
 
@@ -1682,7 +1750,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       const c = { ...DEFAULTS, ...(config || {}) };
       c.year = Number(c.year) || new Date().getFullYear();
       c.sections = (Array.isArray(c.sections) ? c.sections : SECTIONS).filter((s) => SECTIONS.includes(s));
-      ["include_entities", "exclude_entities", "exclude_labels", "temperature_entities"].forEach((k) => (c[k] = Array.isArray(c[k]) ? c[k] : c[k] ? [c[k]] : []));
+      ["include_entities", "exclude_entities", "exclude_labels", "temperature_rooms_indoor", "temperature_rooms_outdoor"].forEach((k) => (c[k] = Array.isArray(c[k]) ? c[k] : c[k] ? [c[k]] : []));
       c.slide_duration = clamp(Number(c.slide_duration) || 5, 2, 60);
       c.concurrency = clamp(Number(c.concurrency) || 3, 1, 8);
       this._cfg = c;
@@ -1778,7 +1846,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
     /* ---------------- Laden ---------------- */
     _cacheKey() {
       const c = this._cfg;
-      const sig = JSON.stringify([c.year, c.sections, c.include_entities, c.exclude_entities, c.exclude_labels, c.temperature_entities, c.temperature_valid_min, c.temperature_valid_max, c.exclude_groups, c.include_hidden, c.uptime_entity, c.backup_event_entity, c.restart_downtime_minutes]);
+      const sig = JSON.stringify([c.year, c.sections, c.include_entities, c.exclude_entities, c.exclude_labels, c.temperature_rooms_indoor, c.temperature_rooms_outdoor, c.temperature_valid_min, c.temperature_valid_max, c.exclude_groups, c.include_hidden, c.uptime_entity, c.backup_event_entity, c.restart_downtime_minutes]);
       let h = 0;
       for (let i = 0; i < sig.length; i++) h = (h * 31 + sig.charCodeAt(i)) | 0;
       return `aeb-ha-wrapped:${VERSION}:${(this._hass.user && this._hass.user.id) || ""}:${h}`;
@@ -1933,7 +2001,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       DEFAULTS, makeCtx, buildReport, buildSlides, awards, cleanRows, analyzeOnOff, aggregateOnOff, analyzeAutomations,
-      analyzeBackups, analyzeEnergy, analyzeTemperature, resolveLabelIds, hasExcludedLabel, energyStatIds, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
+      analyzeBackups, analyzeEnergy, analyzeTemperature, resolveLabelIds, hasExcludedLabel, resolveAreaIds, tempSensorsIn, energyStatIds, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
     };
   }
 })();
