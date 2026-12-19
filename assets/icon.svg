@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="AEB HA Wrapped">
+  <title>AEB HA Wrapped</title>
+  <rect width="512" height="512" rx="112" fill="#6d28d9"/>
+  <rect x="72" y="82" width="113" height="20" rx="10" fill="#ffffff"/>
+  <rect x="200" y="82" width="113" height="20" rx="10" fill="#ffffff"/>
+  <rect x="328" y="82" width="113" height="20" rx="10" fill="#ffffff" opacity="0.35"/>
+  <polygon points="195,205 195,389 358,297" fill="#fde68a"/>
+</svg>

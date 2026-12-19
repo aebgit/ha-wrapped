@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.svg" alt="AEB HA Wrapped" width="120"></p>
+
 # AEB HA Wrapped 🎁
 
 Ein Jahresrückblick für dein Home Assistant Dashboard im Stil von „Spotify Wrapped“: Story-Slides mit Zählanimationen, Ranglisten und „Awards“.
