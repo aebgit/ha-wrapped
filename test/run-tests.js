@@ -243,6 +243,8 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
     for (const lang of ["de", "en"]) {
       const ctx = C.makeCtx({ language: lang, locale: { language: lang } }, { ...cfg, language: "auto" });
       const slides = C.buildSlides(R, ctx, cfg);
+      assert.equal(C.DEFAULTS.slide_duration, 5);
+      slides.forEach((s) => assert.ok(s.scope && s.scope.from < s.scope.to, "Zeitraum fehlt"));
       assert.ok(slides.length >= 16, "Slides: " + slides.length);
       slides.forEach((s) => assert.ok(!/undefined|NaN|\[object/.test(s.html), `Slide-HTML enthält undefined/NaN (${lang}): ` + s.html.slice(0, 200)));
     }

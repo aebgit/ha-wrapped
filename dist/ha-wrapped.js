@@ -32,7 +32,7 @@
     energy_price_per_kwh: null,
     automation_seconds_saved: 10,
     cache_minutes: 360,
-    slide_duration: 7,
+    slide_duration: 5,
     concurrency: 3,
   };
 
@@ -992,6 +992,7 @@
         if (ms < 48 * HOUR) return `${num(ms / HOUR, ms < 10 * HOUR ? 1 : 0)} ${tr("Std.", "h")}`;
         return `${num(ms / DAY, ms < 10 * DAY ? 1 : 0)} ${tr("Tage", "days")}`;
       },
+      dateNum: (ms) => new Date(ms).toLocaleDateString(locale, { day: "2-digit", month: "2-digit", year: "numeric" }),
       money: (v, cur) => {
         try { return new Intl.NumberFormat(locale, { style: "currency", currency: cur || "EUR" }).format(v); }
         catch (e) { return `${num(v, 2)} ${cur || ""}`; }
@@ -1043,7 +1044,10 @@
   function buildSlides(R, ctx, cfg) {
     const { tr, F } = ctx;
     const slides = [];
-    const push = (theme, html, extra) => slides.push({ theme, html, ...(extra || {}) });
+    const yearScope = { from: R.startMs, to: R.endMs, trunc: false };
+    const histScope = { from: Math.max(R.startMs, R.coverageStart), to: R.endMs, trunc: R.coverageStart > R.startMs + 7 * DAY };
+    let scope = yearScope;
+    const push = (theme, html, extra) => slides.push({ theme, html, scope, ...(extra || {}) });
     const dataDays = Math.max(1, (R.endMs - Math.max(R.startMs, R.coverageStart)) / DAY);
 
     const kick = (t) => `<div class="kick rise" style="--i:0">${esc(t)}</div>`;
@@ -1073,7 +1077,7 @@
       `<div class="tiles">${arr
         .map(
           (t, k) =>
-            `<div class="tile rise" style="--i:${i0 + k}"><div class="tv">${esc(t[0])}</div><div class="tl">${esc(t[1])}</div></div>`
+            `<div class="tile rise" style="--i:${i0 + k}"><div class="tv"${String(t[0]).length > 8 ? ' style="font-size:16px"' : ""}>${esc(t[0])}</div><div class="tl">${esc(t[1])}</div></div>`
         )
         .join("")}</div>`;
 
@@ -1090,6 +1094,7 @@
     );
 
     /* Lichter & Schalter */
+    scope = histScope;
     const onOffSlides = (A, kind) => {
       if (!A || !A.count) return;
       const isL = kind === "light";
@@ -1164,6 +1169,7 @@
     }
 
     /* Energie */
+    scope = yearScope;
     const E = R.energy;
     if (E) {
       const mny = (v) => F.money(v, E.currency);
@@ -1234,6 +1240,7 @@
     }
 
     /* Automationen */
+    scope = histScope;
     const A = R.automations;
     if (A && A.count) {
       const perDay = A.total / Math.max(1, (R.endMs - R.startMs) / DAY);
@@ -1262,6 +1269,7 @@
     }
 
     /* Backups */
+    scope = yearScope;
     const B = R.backups;
     if (B) {
       if (B.count > 0) {
@@ -1294,6 +1302,7 @@
 
     /* Uptime */
     const U = R.uptime;
+    scope = U ? { from: U.winStart, to: R.endMs, trunc: U.winStart > R.startMs + 7 * DAY } : yearScope;
     if (U) {
       push(
         9,
@@ -1313,6 +1322,7 @@
     }
 
     /* Updates */
+    scope = histScope;
     const Up = R.updates;
     if (Up && Up.entityCount) {
       push(
@@ -1339,6 +1349,7 @@
     }
 
     /* Finale */
+    scope = yearScope;
     const aw = awards(R, tr);
     const tl = [];
     if (R.lights && R.lights.onMs) tl.push([F.n(Math.round(R.lights.onMs / HOUR)), tr("Licht-Stunden", "Light hours")]);
@@ -1413,7 +1424,7 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .x:focus-visible,.actions button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .slide{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;overflow:hidden;
   background:linear-gradient(160deg,var(--a),var(--b))}
-.sc{position:relative;z-index:1;height:100%;padding:72px 28px 40px;display:flex;flex-direction:column;justify-content:safe center;gap:14px;
+.sc{position:relative;z-index:1;height:100%;padding:72px 28px 84px;display:flex;flex-direction:column;justify-content:safe center;gap:14px;
   overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
 .sc::-webkit-scrollbar{display:none}
 .slide.active{opacity:1;visibility:visible}
@@ -1446,7 +1457,7 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .hlab{display:flex;justify-content:space-between;font-size:11px;opacity:.7;margin-top:-6px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px;margin-top:6px}
 .tile{background:rgba(255,255,255,.14);border-radius:16px;padding:12px;backdrop-filter:blur(4px)}
-.tv{font-size:22px;font-weight:900;line-height:1.1;overflow-wrap:anywhere}
+.tv{font-size:22px;font-weight:900;line-height:1.1;overflow-wrap:break-word}
 .tl{font-size:12px;opacity:.8;margin-top:4px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{background:#fff;color:#1f2937;font-weight:800;font-size:15px;border-radius:999px;padding:7px 14px}
@@ -1454,6 +1465,9 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
 .actions button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.4);border-radius:999px;padding:8px 14px;font-weight:700;font-size:14px;cursor:pointer}
 .actions button:hover{background:rgba(255,255,255,.3)}
+.per{position:absolute;left:20px;right:20px;bottom:16px;z-index:3;display:flex;flex-direction:column;align-items:flex-start;gap:4px;pointer-events:none}
+.per b{background:rgba(0,0,0,.32);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,.35);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:800}
+.per small{font-size:11px;opacity:.9;padding-left:4px}
 .rise{opacity:0;transform:translateY(16px)}
 .slide.active .rise{animation:rise .6s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:calc(var(--i,0)*.12s + .1s)}
 .slide.active .rank i{transform:scaleX(1);transition:transform 1s cubic-bezier(.2,.8,.2,1) calc(var(--i,0)*.12s + .4s)}
@@ -1519,7 +1533,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
           { name: "exclude_entities", selector: { entity: { multiple: true, filter: [{ domain: ["light", "switch", "automation", "update"] }] } } },
           { name: "exclude_labels", selector: { label: { multiple: true } } },
           { name: "uptime_entity", selector: { entity: { filter: [{ domain: "sensor" }] } } },
-          { name: "slide_duration", selector: { number: { min: 3, max: 30, mode: "box", unit_of_measurement: "s" } } },
+          { name: "slide_duration", selector: { number: { min: 2, max: 60, step: 1, mode: "slider", unit_of_measurement: "s" } } },
           {
             name: "language",
             selector: { select: { mode: "dropdown", options: [opt("auto", "Automatisch", "Automatic"), { value: "de", label: "Deutsch" }, { value: "en", label: "English" }] } },
@@ -1538,7 +1552,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       c.year = Number(c.year) || new Date().getFullYear();
       c.sections = (Array.isArray(c.sections) ? c.sections : SECTIONS).filter((s) => SECTIONS.includes(s));
       ["include_entities", "exclude_entities", "exclude_labels"].forEach((k) => (c[k] = Array.isArray(c[k]) ? c[k] : c[k] ? [c[k]] : []));
-      c.slide_duration = clamp(Number(c.slide_duration) || 7, 3, 60);
+      c.slide_duration = clamp(Number(c.slide_duration) || 5, 2, 60);
       c.concurrency = clamp(Number(c.concurrency) || 3, 1, 8);
       this._cfg = c;
       this._R = null;
@@ -1690,11 +1704,20 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       const bars = this.shadowRoot.querySelector(".bars");
       const host = this.shadowRoot.querySelector(".slides");
       bars.innerHTML = this._slides.map(() => `<div class="seg"><i></i></div>`).join("");
-      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}"><div class="sc">${s.html}</div></section>`).join("");
+      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}"><div class="sc">${s.html}</div>${this._periodBadge(s.scope)}</section>`).join("");
       this._segs = [...bars.querySelectorAll(".seg i")];
       this._els = [...host.querySelectorAll(".slide")];
       this._setLoader(false);
       this._play(0);
+    }
+
+    _periodBadge(sc) {
+      if (!sc) return "";
+      const { tr, F } = this._ctx;
+      const days = Math.max(1, Math.round((sc.to - sc.from) / DAY));
+      return `<div class="per"><b>📅 ${esc(tr("Zeitraum", "Period"))}: ${esc(F.dateNum(sc.from))} – ${esc(F.dateNum(sc.to))} · ${esc(F.n(days))} ${esc(tr("Tage", "days"))}</b>${
+        sc.trunc ? `<small>⚠ ${esc(tr("Der Jahresanfang wurde nicht aufgezeichnet (Recorder-Aufbewahrung).", "The start of the year was not recorded (recorder retention)."))}</small>` : ""
+      }</div>`;
     }
 
     _play(i) {

@@ -64,7 +64,7 @@ Die Card zeigt eine Vorschaukachel; Tippen öffnet den Rückblick als Vollbild-S
 | `restart_downtime_minutes` | `3` | Geschätzte Ausfallzeit je Neustart (für die Uptime-Quote) |
 | `automation_seconds_saved` | `10` | Annahme für die „gesparte Handarbeit“-Rechnung |
 | `cache_minutes` | `360` | Dauer des Browser-Caches |
-| `slide_duration` | `7` | Sekunden pro Slide |
+| `slide_duration` | `5` | Anzeigedauer pro Slide in Sekunden (2–60), auch im Karteneditor einstellbar |
 | `concurrency` | `3` | Parallele Abfragen an den Recorder |
 
 ### Geräte per Label ausschließen
