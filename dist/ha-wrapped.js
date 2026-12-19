@@ -1176,7 +1176,25 @@
     const push = (theme, html, extra) => slides.push({ theme, html, scope, ...(extra || {}) });
     const dataDays = Math.max(1, (R.endMs - Math.max(R.startMs, R.coverageStart)) / DAY);
 
-    const kick = (t) => `<div class="kick rise" style="--i:0">${esc(t)}</div>`;
+    const P = () => {
+      const sc = scope;
+      if (!sc.trunc) return R.partial ? tr("seit Jahresbeginn", "since the start of the year") : tr(`im Jahr ${R.year}`, `in ${R.year}`);
+      const d = Math.max(1, Math.round((sc.to - sc.from) / DAY));
+      if (d < 14) return d === 1 ? tr("am vergangenen Tag", "over the past day") : tr(`in den vergangenen ${F.n(d)} Tagen`, `over the past ${F.n(d)} days`);
+      const w = Math.round(d / 7);
+      if (d < 70) return tr(`in den vergangenen ${F.n(w)} Wochen`, `over the past ${F.n(w)} weeks`);
+      const m = Math.max(2, Math.round(d / 30.44));
+      return tr(`in den vergangenen ${F.n(m)} Monaten`, `over the past ${F.n(m)} months`);
+    };
+    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+    const perLine = () => {
+      const sc = scope;
+      const days = Math.max(1, Math.round((sc.to - sc.from) / DAY));
+      return `<div class="kper rise" style="--i:0">📅 ${esc(F.dateNum(sc.from))} – ${esc(F.dateNum(sc.to))} · ${esc(F.n(days))} ${esc(tr("Tage", "days"))}${
+        sc.trunc ? ` · ⚠ ${esc(tr("Aufzeichnung beginnt später", "recording starts later"))}` : ""
+      }</div>`;
+    };
+    const kick = (t, noPer) => `<div class="kick rise" style="--i:0">${esc(t)}</div>${noPer ? "" : perLine()}`;
     const line = (html, i = 1, cls = "") => `<p class="line rise ${cls}" style="--i:${i}">${html}</p>`;
     const big = (v, d, unit, i = 2) =>
       `<div class="big rise" style="--i:${i}"><span class="count" data-v="${Math.round(v) || 0}" data-d="0">0</span>${unit ? `<span class="unit">${esc(unit)}</span>` : ""}</div>`;
@@ -1211,7 +1229,7 @@
     const covWarn = R.coverageStart > R.startMs + 7 * DAY;
     push(
       0,
-      `${kick(cfg.title || tr("Dein Smart Home", "Your smart home"))}
+      `${kick(cfg.title || tr("Dein Smart Home", "Your smart home"), true)}
        <div class="year rise" style="--i:1">${R.year}</div>
        ${line(tr("Dein Jahr in Lichtern, Schaltern &amp; Automationen", "Your year in lights, switches &amp; automations"), 2)}
        ${R.partial ? line(`${tr("Stand", "As of")} ${esc(F.dateY(R.endMs))}`, 3, "dim") : ""}
@@ -1231,8 +1249,8 @@
         `${kick(isL ? tr("Licht an!", "Lights on!") : tr("Schalt-Zentrale", "Switch central"))}
          ${line(
            isL
-             ? tr(`Dein${one(A.count) ? "" : "e"} ${b(F.n(A.count) + (one(A.count) ? " Licht" : " Lichter"))} ${one(A.count) ? "hat" : "haben"} zusammen geleuchtet:`, `Your ${b(F.n(A.count) + (one(A.count) ? " light" : " lights"))} shone for a total of:`)
-             : tr(`Dein${one(A.count) ? "" : "e"} ${b(F.n(A.count) + (one(A.count) ? " Schalter" : " Schalter"))} ${one(A.count) ? "war" : "waren"} zusammen an:`, `Your ${b(F.n(A.count) + (one(A.count) ? " switch" : " switches"))} ${one(A.count) ? "was" : "were"} on for a total of:`),
+             ? tr(`Dein${one(A.count) ? "" : "e"} ${b(F.n(A.count) + (one(A.count) ? " Licht" : " Lichter"))} ${one(A.count) ? "hat" : "haben"} ${P()} zusammen geleuchtet:`, `Your ${b(F.n(A.count) + (one(A.count) ? " light" : " lights"))} shone ${P()} for a total of:`)
+             : tr(`Dein${one(A.count) ? "" : "e"} ${b(F.n(A.count) + (one(A.count) ? " Schalter" : " Schalter"))} ${one(A.count) ? "war" : "waren"} ${P()} zusammen an:`, `Your ${b(F.n(A.count) + (one(A.count) ? " switch" : " switches"))} ${one(A.count) ? "was" : "were"} on ${P()} for a total of:`),
            1
          )}
          ${big(hours, 0, tr("Stunden", "hours"))}
@@ -1262,7 +1280,7 @@
         push(
           3,
           `${kick(tr("Dein Licht-Rhythmus", "Your light rhythm"))}
-           ${line(tr(`Um ${b(F.hr(pk))} ist bei dir am meisten Licht an.`, `Most lights are on around ${b(F.hr(pk))}.`), 1)}
+           ${line(tr(`${cap(P())} war bei dir um ${b(F.hr(pk))} am meisten Licht an.`, `Most lights were on around ${b(F.hr(pk))} ${P()}.`), 1)}
            ${hoursChart(A.hour, 2)}
            ${A.areas.length ? line(tr(`🏠 Hellster Raum: ${b(A.areas[0].name)} (${F.dur(A.areas[0].ms)})`, `🏠 Brightest room: ${b(A.areas[0].name)} (${F.dur(A.areas[0].ms)})`), 5, "dim") : ""}
            ${A.longest && A.longest.ms > 0 ? line(tr(`⏱️ Längste Dauer am Stück: ${b(A.longest.name)} mit ${b(F.dur(A.longest.ms))}`, `⏱️ Longest streak: ${b(A.longest.name)} at ${b(F.dur(A.longest.ms))}`), 6, "dim") : ""}
@@ -1283,7 +1301,7 @@
       push(
         5,
         `${kick(tr("Dein Schalt-Rekord", "Your switching record"))}
-         ${line(tr("Lichter und Schalter wurden", "Lights and switches were toggled"), 1)}
+         ${line(tr(`${cap(P())} wurden Lichter und Schalter`, `Lights and switches were toggled ${P()}`), 1)}
          ${big(events, 0, tr("mal geschaltet", "times"))}
          ${C.busiestDay ? line(tr(`🔥 Wildester Tag: ${b(F.date(Date.parse(C.busiestDay.key + "T12:00:00")))} mit ${b(F.n(C.busiestDay.n))} Schaltvorgängen`, `🔥 Wildest day: ${b(F.date(Date.parse(C.busiestDay.key + "T12:00:00")))} with ${b(F.n(C.busiestDay.n))} switch events`), 3) : ""}
          ${tiles([
@@ -1304,7 +1322,7 @@
         push(
           9,
           `${kick(tr("Dein Stromverbrauch", "Your electricity"))}
-           ${line(tr("Aus dem Netz hast du bezogen:", "You drew from the grid:"), 1)}
+           ${line(tr(`Aus dem Netz hast du ${P()} bezogen:`, `You drew from the grid ${P()}:`), 1)}
            ${big(Math.round(E.imp), 0, "kWh")}
            ${line(
              E.cost != null
@@ -1321,7 +1339,7 @@
         push(
           1,
           `${kick(tr("Sonnenernte", "Solar harvest"))}
-           ${line(tr("Deine Anlage hat erzeugt:", "Your solar system produced:"), 1)}
+           ${line(tr(`Deine Anlage hat ${P()} erzeugt:`, `Your solar system produced ${P()}:`), 1)}
            ${big(Math.round(E.solar), 0, "kWh")}
            ${tiles([
              [E.autarky != null ? `${F.n(E.autarky * 100)} %` : "–", tr("Autarkie", "Self-sufficiency")],
@@ -1347,7 +1365,7 @@
         push(
           2,
           `${kick(tr("Dein Stromjahr", "Your electricity year"))}
-           ${line(tr(`Am meisten Strom hast du im ${b(F.month(argmax(E.month)))} bezogen.`, `You drew the most power in ${b(F.month(argmax(E.month)))}.`), 1)}
+           ${line(tr(`Am meisten Strom hast du ${P()} im ${b(F.month(argmax(E.month)))} bezogen.`, `You drew the most power ${P()} in ${b(F.month(argmax(E.month)))}.`), 1)}
            ${barsChart(E.month, Array.from({ length: 12 }, (_, i) => F.monthN(i)), 2)}
            ${E.home > 0 ? line(tr(`🏠 Gesamter Hausverbrauch: ${b(F.n(E.home) + " kWh")}`, `🏠 Total home consumption: ${b(F.n(E.home) + " kWh")}`), 5, "dim") : ""}`
         );
@@ -1359,7 +1377,7 @@
         push(
           7,
           `${kick(tr("Gas & Wasser", "Gas & water"))}
-           ${line(tr("Das hast du außerdem verbraucht:", "You also used:"), 1)}
+           ${line(tr(`Das hast du ${P()} außerdem verbraucht:`, `You also used ${P()}:`), 1)}
            ${tiles(t, 2)}`
         );
       }
@@ -1389,7 +1407,7 @@
         push(
           theme,
           `${kick(`${tr("Temperatur", "Temperature")} · ${title}`)}
-           ${line(tr(`${b(F.n(G.sensors.length) + (G.sensors.length === 1 ? " Thermometer" : " Thermometer"))}: ${esc(names(G))}`, `${b(F.n(G.sensors.length) + (G.sensors.length === 1 ? " thermometer" : " thermometers"))}: ${esc(names(G))}`), 1, "dim")}
+           ${line(tr(`Extremwerte ${P()} · ${b(F.n(G.sensors.length) + " Thermometer")}: ${esc(names(G))}`, `Extremes ${P()} · ${b(F.n(G.sensors.length) + (G.sensors.length === 1 ? " thermometer" : " thermometers"))}: ${esc(names(G))}`), 1, "dim")}
            ${duo(G)}
            ${tiles(tileList, 3)}`
         );
@@ -1424,7 +1442,7 @@
       push(
         6,
         `${kick(tr("Deine Automationen", "Your automations"))}
-         ${line(tr(`${b(F.n(A.count) + (one(A.count) ? " Automation hat" : " Automationen haben"))} für dich gearbeitet:`, `${b(F.n(A.count) + (one(A.count) ? " automation" : " automations"))} worked for you:`), 1)}
+         ${line(tr(`${b(F.n(A.count) + (one(A.count) ? " Automation hat" : " Automationen haben"))} ${P()} für dich gearbeitet:`, `${b(F.n(A.count) + (one(A.count) ? " automation" : " automations"))} worked for you ${P()}:`), 1)}
          ${big(A.total, 0, tr("Auslösungen", "runs"))}
          ${line(tr(`Das sind ${b(F.n(perDay, perDay < 10 ? 1 : 0))} pro Tag.`, `That's ${b(F.n(perDay, perDay < 10 ? 1 : 0))} per day.`), 3)}
          ${A.total ? line(tr(`Hättest du jede Auslösung selbst erledigt (à ${cfg.automation_seconds_saved || 10} Sek.), wären das ${b(F.n(saved, saved < 10 ? 1 : 0) + " Stunden")} Handarbeit gewesen.`, `Doing every run yourself (${cfg.automation_seconds_saved || 10} s each) would have taken ${b(F.n(saved, saved < 10 ? 1 : 0) + " hours")}.`), 4, "dim") : ""}`
@@ -1435,7 +1453,7 @@
           7,
           `${kick(tr("Fleißigste Helfer", "Hardest workers"))}
            ${line(b(A.top[0].name), 1, "hero")}
-           ${line(tr(`${b(F.n(A.top[0].n))} Auslösungen – dein Automations-MVP`, `${b(F.n(A.top[0].n))} runs – your automation MVP`), 2, "dim")}
+           ${line(tr(`${b(F.n(A.top[0].n))} Auslösungen ${P()} – dein Automations-MVP`, `${b(F.n(A.top[0].n))} runs ${P()} – your automation MVP`), 2, "dim")}
            ${list(A.top.slice(0, 5).map((x) => ({ name: x.name, v: x.n })), (x) => F.n(x.v) + "×", 3)}
            ${line(tr(`⏰ Meiste Aktivität: ${b(F.hr(pk))}${A.busiestDay ? ` · Rekordtag: ${b(F.date(Date.parse(A.busiestDay.key + "T12:00:00")))} (${F.n(A.busiestDay.n)}×)` : ""}`, `⏰ Peak hour: ${b(F.hr(pk))}${A.busiestDay ? ` · Record day: ${b(F.date(Date.parse(A.busiestDay.key + "T12:00:00")))} (${F.n(A.busiestDay.n)}×)` : ""}`), 9, "dim")}
            ${A.first ? line(tr(`🎆 Erste Auslösung des Jahres: ${b(A.first.name)} am ${F.date(A.first.t)}, ${F.time(A.first.t)}`, `🎆 First run of the year: ${b(A.first.name)} on ${F.date(A.first.t)}, ${F.time(A.first.t)}`), 10, "dim") : ""}
@@ -1452,7 +1470,7 @@
         push(
           8,
           `${kick(tr("Sicher ist sicher", "Better safe than sorry"))}
-           ${line(tr("Aktuell liegen aus diesem Jahr", "Currently stored from this year:"), 1)}
+           ${line(tr(`${cap(P())} liegen aktuell`, `Currently stored ${P()}:`), 1)}
            ${big(B.count, 0, B.count === 1 ? tr("Backup", "backup") : tr("Backups", "backups"))}
            ${line(tr(`${b(F.n(B.auto))} automatisch · ${b(F.n(B.manual))} manuell · zusammen ${b(F.bytes(B.totalBytes))}`, `${b(F.n(B.auto))} automatic · ${b(F.n(B.manual))} manual · ${b(F.bytes(B.totalBytes))} in total`), 3)}
            ${tiles([
@@ -1469,7 +1487,7 @@
         push(
           8,
           `${kick(tr("Sicher ist sicher", "Better safe than sorry"))}
-           ${line(tr("In diesem Jahr wurden", "This year there were"), 1)}
+           ${line(tr(`${cap(P())} wurden`, `${cap(P())} there were`), 1)}
            ${big(0, 0, tr("Backups gefunden", "backups found"))}
            ${line(tr("Vielleicht ein guter Vorsatz fürs neue Jahr? 🙂", "Maybe a good resolution for next year? 🙂"), 3, "dim")}`
         );
@@ -1483,7 +1501,7 @@
       push(
         9,
         `${kick(tr("Dauerläufer", "Long-distance runner"))}
-         ${line(tr("Dein Home Assistant war grob zu", "Home Assistant was up roughly"), 1)}
+         ${line(tr(`Dein Home Assistant war ${P()} grob zu`, `Home Assistant was up roughly (${P()})`), 1)}
          ${big(Math.floor(U.quota * 100), 0, "%")}
          ${line(tr("verfügbar", "of the time"), 3, "dim")}
          ${tiles([
@@ -1504,7 +1522,7 @@
       push(
         2,
         `${kick(tr("Immer aktuell?", "Always up to date?"))}
-         ${line(tr("Du hast", "You installed"), 1)}
+         ${line(tr(`Du hast ${P()}`, `You installed ${P()}`), 1)}
          ${big(Up.count, 0, Up.count === 1 ? tr("Update installiert", "update") : tr("Updates installiert", "updates"))}
          ${Up.avgMs != null
            ? line(tr(`Im Schnitt hast du ${b(F.dur(Up.avgMs))} nach Veröffentlichung zugegriffen (Median: ${b(F.dur(Up.medianMs))}).`, `On average you installed ${b(F.dur(Up.avgMs))} after release (median: ${b(F.dur(Up.medianMs))}).`), 3)
@@ -1610,6 +1628,7 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .slide::before,.slide::after{content:"";position:absolute;width:75%;aspect-ratio:1;border-radius:50%;filter:blur(44px);opacity:.28;z-index:0;animation:drift 14s ease-in-out infinite alternate;pointer-events:none}
 .slide::before{background:var(--hi);top:-18%;right:-28%}
 .slide::after{background:var(--a);bottom:-22%;left:-28%;animation-delay:-7s;filter:blur(50px);opacity:.6}
+.kper{font-size:12px;font-weight:600;opacity:.9;margin-top:6px;letter-spacing:.02em}
 .kick{font-size:13px;letter-spacing:.16em;text-transform:uppercase;font-weight:800;opacity:.85}
 .line{font-size:20px;line-height:1.35;margin:0;font-weight:600}
 .line b{color:var(--hi)}
@@ -1903,20 +1922,11 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       const bars = this.shadowRoot.querySelector(".bars");
       const host = this.shadowRoot.querySelector(".slides");
       bars.innerHTML = this._slides.map(() => `<div class="seg"><i></i></div>`).join("");
-      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}"><div class="sc">${s.html}</div>${this._periodBadge(s.scope)}</section>`).join("");
+      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}"><div class="sc">${s.html}</div></section>`).join("");
       this._segs = [...bars.querySelectorAll(".seg i")];
       this._els = [...host.querySelectorAll(".slide")];
       this._setLoader(false);
       this._play(0);
-    }
-
-    _periodBadge(sc) {
-      if (!sc) return "";
-      const { tr, F } = this._ctx;
-      const days = Math.max(1, Math.round((sc.to - sc.from) / DAY));
-      return `<div class="per"><b>📅 ${esc(tr("Zeitraum", "Period"))}: ${esc(F.dateNum(sc.from))} – ${esc(F.dateNum(sc.to))} · ${esc(F.n(days))} ${esc(tr("Tage", "days"))}</b>${
-        sc.trunc ? `<small>⚠ ${esc(tr("Der Jahresanfang wurde nicht aufgezeichnet (Recorder-Aufbewahrung).", "The start of the year was not recorded (recorder retention)."))}</small>` : ""
-      }</div>`;
     }
 
     _play(i) {
