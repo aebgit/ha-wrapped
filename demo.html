@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Year Wrapped Card – Demo</title>
+<title>AEB HA Wrapped – Demo</title>
 <style>body{margin:0;padding:24px;background:#111827;font-family:system-ui,sans-serif;color:#fff}
 .wrap{max-width:420px}ha-card{display:block;border-radius:12px}</style></head>
 <body>
 <div class="wrap" id="host"></div>
 <script src="test/mock-hass.js"></script>
-<script src="dist/ha-year-wrapped-card.js"></script>
+<script src="dist/ha-wrapped.js"></script>
 <script>
   const year = new Date().getFullYear();
   const fx = YWMock.richFixture(year, Date.now());
-  const card = document.createElement("year-wrapped-card");
+  const card = document.createElement("aeb-ha-wrapped-card");
   card.setConfig({ year, slide_duration: 6 });
   card.hass = YWMock.createMockHass(fx);
   document.getElementById("host").appendChild(card);

@@ -15,9 +15,19 @@
     return {
       states: o.states, entities: o.entities || {}, areas: o.areas || {}, devices: {},
       language: o.language || "de", locale: { language: o.language || "de" }, user: { id: "u1" },
-      calls,
+      calls, config: { currency: "EUR" },
       async callWS(msg) {
         calls.push(msg);
+        if (msg.type === "energy/get_prefs") { if (!o.energyPrefs) throw new Error("not_found"); return o.energyPrefs; }
+        if (msg.type === "recorder/get_statistics_metadata") return [];
+        if (msg.type === "recorder/statistics_during_period") {
+          const s0 = Date.parse(msg.start_time), e0 = Date.parse(msg.end_time), out = {};
+          for (const id of msg.statistic_ids) {
+            const rows = (o.statistics || {})[id];
+            if (rows) out[id] = rows.filter((r) => r.start >= s0 && r.start < e0).map((r) => ({ start: r.start, end: r.start + 86400000, change: r.change }));
+          }
+          return out;
+        }
         if (msg.type === "history/history_during_period") {
           const s = Date.parse(msg.start_time);
           const e = Date.parse(msg.end_time);
@@ -193,7 +203,29 @@
       agents: { "hassio.local": { protected: false, size: 1.2e9 }, "cloud.cloud": { protected: false, size: 1.2e9 } } });
     timelines["event.backup_automatic_backup"] = evRows.sort((a, b) => a.t - b.t);
 
-    return { timelines, states, entities, areas, backups };
+
+    // Energie-Dashboard + Statistik
+    const statistics = {};
+    const dayRows = (fn) => { const rows = []; for (let t = start; t < end; t = new Date(new Date(t).getFullYear(), new Date(t).getMonth(), new Date(t).getDate() + 1).getTime()) rows.push({ start: t, change: fn(new Date(t)) }); return rows; };
+    const season = (d) => 1 + 0.45 * Math.cos(((d.getMonth() + d.getDate() / 30) / 12) * 2 * Math.PI);
+    const sunny = (d) => 1 - 0.85 * Math.max(0, Math.cos(((d.getMonth() + d.getDate() / 30) / 12) * 2 * Math.PI));
+    statistics["sensor.netz_bezug"] = dayRows((d) => Math.max(1, 9 * season(d) * R(0.75, 1.3) - 4 * sunny(d)));
+    statistics["sensor.netz_einspeisung"] = dayRows((d) => Math.max(0, 7 * sunny(d) * R(0.2, 1.1)));
+    statistics["sensor.pv_ertrag"] = dayRows((d) => Math.max(0.2, 14 * sunny(d) * R(0.3, 1.1)));
+    statistics["sensor.netz_kosten"] = statistics["sensor.netz_bezug"].map((r) => ({ start: r.start, change: r.change * 0.31 }));
+    statistics["sensor.netz_verguetung"] = statistics["sensor.netz_einspeisung"].map((r) => ({ start: r.start, change: r.change * 0.082 }));
+    const devs = [["sensor.waermepumpe_energie", 3.2, null], ["sensor.trockner_energie", 0.8, null], ["sensor.waschmaschine_energie", 0.5, null], ["sensor.buero_energie", 1.1, null], ["sensor.pc_energie", 0.7, "sensor.buero_energie"], ["sensor.kuehlschrank_energie", 0.9, null], ["sensor.tv_energie", 0.5, null]];
+    const names = { "sensor.waermepumpe_energie": "Wärmepumpe", "sensor.trockner_energie": "Trockner", "sensor.waschmaschine_energie": "Waschmaschine", "sensor.buero_energie": "Büro", "sensor.pc_energie": "PC", "sensor.kuehlschrank_energie": "Kühlschrank", "sensor.tv_energie": "Fernseher" };
+    devs.forEach(([id, kwh]) => { statistics[id] = dayRows((d) => kwh * season(d) * R(0.6, 1.4)); states[id] = { state: "0", attributes: { friendly_name: names[id] } }; });
+    const energyPrefs = {
+      energy_sources: [
+        { type: "grid", flow_from: [{ stat_energy_from: "sensor.netz_bezug", stat_cost: "sensor.netz_kosten", entity_energy_price: null, number_energy_price: null }],
+          flow_to: [{ stat_energy_to: "sensor.netz_einspeisung", stat_compensation: "sensor.netz_verguetung" }], cost_adjustment_day: 0 },
+        { type: "solar", stat_energy_from: "sensor.pv_ertrag" },
+      ],
+      device_consumption: devs.map(([id, , parent]) => ({ stat_consumption: id, ...(parent ? { included_in_stat: parent } : {}) })),
+    };
+    return { timelines, states, entities, areas, backups, statistics, energyPrefs };
   }
 
   const api = { createMockHass, richFixture, mulberry32 };

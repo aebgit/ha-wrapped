@@ -1,5 +1,5 @@
 /*!
- * Year Wrapped Card for Home Assistant
+ * AEB HA Wrapped – Home Assistant Jahresrückblick (Custom Card)
  * Ein Jahresrückblick im "Wrapped"-Stil: Lichter & Schalter, Automationen,
  * Backups, Uptime sowie Updates. Alles wird im Browser berechnet, es werden
  * keine Daten nach außen gesendet.
@@ -23,6 +23,7 @@
     sections: SECTIONS,
     include_entities: [],
     exclude_entities: [],
+    exclude_labels: [],
     exclude_groups: true,
     include_hidden: false,
     uptime_entity: null,
@@ -728,6 +729,7 @@
       name: d.name || info.nameOf(d.stat_consumption),
       parent: d.included_in_stat || null,
       kwh: sumOf(d.stat_consumption),
+      hidden: !!(info.isExcluded && info.isExcluded(d.stat_consumption)),
     }));
     const idSet = new Set(devs.map((d) => d.id));
     const topLevel = devs.filter((d) => !d.parent || !idSet.has(d.parent));
@@ -735,7 +737,7 @@
     E.untracked = Math.max(0, (E.home || E.tracked) - E.tracked);
     E.avgPrice = E.cost != null && E.imp > 0 ? E.cost / E.imp : null;
     E.devices = devs
-      .filter((d) => d.kwh > 0)
+      .filter((d) => d.kwh > 0 && !d.hidden)
       .sort((a, b) => b.kwh - a.kwh)
       .slice(0, 8)
       .map((d) => ({ name: d.name, kwh: d.kwh, child: !!(d.parent && idSet.has(d.parent)) }));
@@ -748,6 +750,35 @@
   /* Report-Aufbau                                                      */
   /* ------------------------------------------------------------------ */
 
+  /** Wandelt konfigurierte Labels (ID oder Name) in Label-IDs um. */
+  async function resolveLabelIds(hass, wanted) {
+    const ids = new Set();
+    const missing = [];
+    if (!wanted.length) return { ids, missing };
+    let regs = hass.labels;
+    if (!regs) {
+      try { regs = await hass.callWS({ type: "config/label_registry/list" }); } catch (e) { regs = null; }
+    }
+    const list = regs ? (Array.isArray(regs) ? regs : Object.values(regs)) : [];
+    for (const w of wanted) {
+      const key = String(w).trim().toLowerCase();
+      const hit = list.filter((l) => String(l.label_id).toLowerCase() === key || String(l.name || "").toLowerCase() === key);
+      if (hit.length) hit.forEach((l) => ids.add(l.label_id));
+      else if (list.length) missing.push(w);
+      else ids.add(String(w)); // Registry nicht lesbar: Eintrag als ID behandeln
+    }
+    return { ids, missing };
+  }
+
+  function hasExcludedLabel(hass, id, labelIds) {
+    if (!labelIds || !labelIds.size) return false;
+    const reg = hass.entities && hass.entities[id];
+    if (!reg) return false;
+    const own = reg.labels || [];
+    const dev = reg.device_id && hass.devices && hass.devices[reg.device_id] ? hass.devices[reg.device_id].labels || [] : [];
+    return own.some((l) => labelIds.has(l)) || dev.some((l) => labelIds.has(l));
+  }
+
   function pickEntities(hass, cfg, domain, useInclude) {
     const inc = useInclude && cfg.include_entities.length ? makeMatcher(cfg.include_entities) : null;
     const exc = makeMatcher(cfg.exclude_entities);
@@ -758,6 +789,7 @@
       if (exc(id)) continue;
       const reg = hass.entities && hass.entities[id];
       if (reg && !cfg.include_hidden && (reg.hidden || reg.entity_category)) continue;
+      if (hasExcludedLabel(hass, id, cfg._labelIds)) continue;
       if (cfg.exclude_groups && (domain === "light" || domain === "switch") && Array.isArray(st.attributes && st.attributes.entity_id)) continue;
       out.push(id);
     }
@@ -791,6 +823,9 @@
     const endMs = Math.min(now, fullEnd);
     const chunks = monthChunks(startMs, endMs);
     const R = { year: cfg.year, startMs, endMs, partial: now < fullEnd, generatedAt: now, warnings: [], coverageStart: startMs, version: VERSION };
+    const lab = await resolveLabelIds(hass, cfg.exclude_labels || []);
+    lab.missing.forEach((l) => R.warnings.push({ k: "label_missing", label: l }));
+    cfg = { ...cfg, _labelIds: lab.ids };
     const want = new Set(cfg.sections);
     const phases = [];
     if (want.has("lights") || want.has("switches")) phases.push(["onoff", "Lichter & Schalter", "Lights & switches"]);
@@ -849,6 +884,7 @@
               },
               fallbackPrice: cfg.energy_price_per_kwh != null ? Number(cfg.energy_price_per_kwh) : null,
               currency: (hass.config && hass.config.currency) || "EUR",
+              isExcluded: (id) => hasExcludedLabel(hass, id, cfg._labelIds),
               units, startMs, endMs,
             });
           }
@@ -923,7 +959,7 @@
           }
         }
       } catch (e) {
-        console.warn("[year-wrapped-card]", ph[0], e);
+        console.warn("[aeb-ha-wrapped]", ph[0], e);
         R.warnings.push({ k: "error", what: ph[0], msg: String((e && e.message) || e) });
       }
       pi++;
@@ -1315,6 +1351,7 @@
     const warnTxt = R.warnings
       .map((w) => {
         if (w.k === "no_backup") return tr("Backups: keine Berechtigung oder Backup-Integration fehlt.", "Backups: no permission or backup integration missing.");
+        if (w.k === "label_missing") return tr(`Label „${w.label}“ wurde nicht gefunden – es wird nichts ausgeschlossen.`, `Label “${w.label}” not found – nothing is excluded.`);
         if (w.k === "no_energy") return tr("Energie: Energie-Dashboard ist nicht konfiguriert.", "Energy: Energy dashboard is not configured.");
         if (w.k === "no_uptime") return tr("Uptime: keine Uptime-Entität gefunden (Integration „Uptime“ hinzufügen).", "Uptime: no uptime entity found (add the “Uptime” integration).");
         if (w.k === "failed") return tr(`${w.n} von ${w.of} Abfragen (${w.what}) sind fehlgeschlagen – Zahlen können zu niedrig sein.`, `${w.n} of ${w.of} queries (${w.what}) failed – numbers may be too low.`);
@@ -1439,7 +1476,7 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n")}
 `;
 
-  class YearWrappedCard extends HTMLElement {
+  class AebHaWrappedCard extends HTMLElement {
     constructor() {
       super();
       this.attachShadow({ mode: "open" });
@@ -1456,6 +1493,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
         year: de ? "Jahr" : "Year",
         sections: de ? "Bereiche" : "Sections",
         exclude_entities: de ? "Entitäten ausschließen" : "Exclude entities",
+        exclude_labels: de ? "Geräte mit diesen Labels ausschließen" : "Exclude devices with these labels",
         uptime_entity: de ? "Uptime-Entität" : "Uptime entity",
         slide_duration: de ? "Sekunden pro Slide" : "Seconds per slide",
         language: de ? "Sprache" : "Language",
@@ -1479,6 +1517,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
             },
           },
           { name: "exclude_entities", selector: { entity: { multiple: true, filter: [{ domain: ["light", "switch", "automation", "update"] }] } } },
+          { name: "exclude_labels", selector: { label: { multiple: true } } },
           { name: "uptime_entity", selector: { entity: { filter: [{ domain: "sensor" }] } } },
           { name: "slide_duration", selector: { number: { min: 3, max: 30, mode: "box", unit_of_measurement: "s" } } },
           {
@@ -1498,7 +1537,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       const c = { ...DEFAULTS, ...(config || {}) };
       c.year = Number(c.year) || new Date().getFullYear();
       c.sections = (Array.isArray(c.sections) ? c.sections : SECTIONS).filter((s) => SECTIONS.includes(s));
-      ["include_entities", "exclude_entities"].forEach((k) => (c[k] = Array.isArray(c[k]) ? c[k] : c[k] ? [c[k]] : []));
+      ["include_entities", "exclude_entities", "exclude_labels"].forEach((k) => (c[k] = Array.isArray(c[k]) ? c[k] : c[k] ? [c[k]] : []));
       c.slide_duration = clamp(Number(c.slide_duration) || 7, 3, 60);
       c.concurrency = clamp(Number(c.concurrency) || 3, 1, 8);
       this._cfg = c;
@@ -1594,10 +1633,10 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
     /* ---------------- Laden ---------------- */
     _cacheKey() {
       const c = this._cfg;
-      const sig = JSON.stringify([c.year, c.sections, c.include_entities, c.exclude_entities, c.exclude_groups, c.include_hidden, c.uptime_entity, c.backup_event_entity, c.restart_downtime_minutes]);
+      const sig = JSON.stringify([c.year, c.sections, c.include_entities, c.exclude_entities, c.exclude_labels, c.exclude_groups, c.include_hidden, c.uptime_entity, c.backup_event_entity, c.restart_downtime_minutes]);
       let h = 0;
       for (let i = 0; i < sig.length; i++) h = (h * 31 + sig.charCodeAt(i)) | 0;
-      return `year-wrapped:${VERSION}:${(this._hass.user && this._hass.user.id) || ""}:${h}`;
+      return `aeb-ha-wrapped:${VERSION}:${(this._hass.user && this._hass.user.id) || ""}:${h}`;
     }
 
     _setLoader(show, pct, label, err) {
@@ -1637,7 +1676,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
         this._R = R;
         this._startStory(R);
       } catch (e) {
-        console.error("[year-wrapped-card]", e);
+        console.error("[aeb-ha-wrapped]", e);
         const msg = e && e.message === "year_in_future"
           ? tr("Dieses Jahr liegt in der Zukunft.", "That year is in the future.")
           : tr("Die Auswertung ist fehlgeschlagen: ", "Analysis failed: ") + ((e && e.message) || e);
@@ -1721,24 +1760,26 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
   /* Registrierung & Exporte                                            */
   /* ------------------------------------------------------------------ */
 
-  if (typeof customElements !== "undefined" && !customElements.get("year-wrapped-card")) {
-    customElements.define("year-wrapped-card", YearWrappedCard);
+  if (typeof customElements !== "undefined" && !customElements.get("aeb-ha-wrapped-card")) {
+    customElements.define("aeb-ha-wrapped-card", AebHaWrappedCard);
+    // Alter Kartentyp (custom:year-wrapped-card) bleibt als Alias lauffähig.
+    if (!customElements.get("year-wrapped-card")) customElements.define("year-wrapped-card", class extends AebHaWrappedCard {});
   }
   if (typeof window !== "undefined") {
     window.customCards = window.customCards || [];
     window.customCards.push({
-      type: "year-wrapped-card",
-      name: "Year Wrapped Card",
+      type: "aeb-ha-wrapped-card",
+      name: "AEB HA Wrapped",
       description: "Jahresrückblick im Wrapped-Stil: Lichter, Schalter, Automationen, Backups, Uptime & Updates.",
       preview: false,
     });
-    console.info(`%c YEAR-WRAPPED-CARD %c v${VERSION} `, "background:#be185d;color:#fff;font-weight:700", "background:#222;color:#fff");
+    console.info(`%c AEB HA WRAPPED %c v${VERSION} `, "background:#be185d;color:#fff;font-weight:700", "background:#222;color:#fff");
   }
 
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       DEFAULTS, makeCtx, buildReport, buildSlides, awards, cleanRows, analyzeOnOff, aggregateOnOff, analyzeAutomations,
-      analyzeBackups, analyzeEnergy, energyStatIds, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
+      analyzeBackups, analyzeEnergy, resolveLabelIds, hasExcludedLabel, energyStatIds, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
     };
   }
 })();

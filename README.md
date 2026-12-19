@@ -1,4 +1,4 @@
-# Year Wrapped Card 🎁
+# AEB HA Wrapped 🎁
 
 Ein Jahresrückblick für dein Home Assistant Dashboard im Stil von „Spotify Wrapped“: Story-Slides mit Zählanimationen, Ranglisten und „Awards“.
 *English: a Spotify-Wrapped-style year in review for Home Assistant (UI auto-switches to English).*
@@ -8,6 +8,7 @@ Ein Jahresrückblick für dein Home Assistant Dashboard im Stil von „Spotify W
 | Bereich | Inhalt |
 |---|---|
 | 💡 Lichter & 🔌 Schalter | Laufzeit gesamt/pro Tag, Top-5, Lieblingsstunde, hellster Raum, längste Dauer am Stück, Schaltvorgänge, Rekordtag, nie benutzte Geräte |
+| ⚡ Energie | Netzbezug, Kosten, Tages-/Monatsrekord, Solar (Autarkie, Eigenverbrauch, Einspeisung), Stromfresser-Top-5 mit Geräte-Hierarchie, nicht zugeordneter Verbrauch, Gas & Wasser |
 | 🤖 Automationen | Auslösungen gesamt/pro Tag, Top-Automationen, Rekordtag, erste Auslösung des Jahres, nie gelaufene Automationen |
 | 🛡️ Backups | Anzahl (auto/manuell), Gesamtgröße, größtes Backup, längste Pause, verschlüsselt, erfolgreiche/fehlgeschlagene Läufe |
 | 🟢 Uptime | Verfügbarkeit in %, Neustarts, längste Laufzeit, Ø zwischen Neustarts |
@@ -17,10 +18,9 @@ Alles wird **im Browser** aus den Verlaufsdaten von Home Assistant berechnet –
 
 ## Installation (HACS)
 
-1. Repository auf GitHub veröffentlichen (Ordnerstruktur wie hier, Datei in `dist/`).
-2. HACS → ⋮ → *Benutzerdefinierte Repositories* → URL einfügen, Kategorie **Dashboard**.
-3. „Year Wrapped Card“ installieren und Home Assistant-Seite neu laden.
-   (Manuell: `dist/ha-year-wrapped-card.js` nach `/config/www/` kopieren und unter *Einstellungen → Dashboards → Ressourcen* als `/local/ha-year-wrapped-card.js` (JavaScript-Modul) hinzufügen.)
+1. HACS → ⋮ → *Benutzerdefinierte Repositories* → `https://github.com/aebgit/ha-wrapped` einfügen, Kategorie **Dashboard**.
+2. „AEB HA Wrapped“ installieren und die Home Assistant-Seite neu laden (HACS legt die Ressource `/hacsfiles/ha-wrapped/ha-wrapped.js` automatisch an).
+   (Manuell: `dist/ha-wrapped.js` nach `/config/www/` kopieren und unter *Einstellungen → Dashboards → Ressourcen* als `/local/ha-wrapped.js` (JavaScript-Modul) hinzufügen.)
 
 Für die Aufnahme in den offiziellen HACS-Store: Release mit Tag erstellen, Repo-Beschreibung und Topics (`home-assistant`, `hacs`, `lovelace`) setzen und einen PR gegen `hacs/default` öffnen. Die GitHub-Action in `.github/workflows` validiert das Repo.
 
@@ -37,8 +37,10 @@ recorder:
 
 ## Verwendung
 
+> Umstieg von der früheren Version „Year Wrapped Card“: Der alte Kartentyp `custom:year-wrapped-card` funktioniert weiter, solange die neue Datei als Ressource geladen ist. Die alte Ressource (`ha-year-wrapped-card.js`) bitte entfernen.
+
 ```yaml
-type: custom:year-wrapped-card
+type: custom:aeb-ha-wrapped-card
 ```
 
 Die Card zeigt eine Vorschaukachel; Tippen öffnet den Rückblick als Vollbild-Story (Tippen rechts/links = vor/zurück, gedrückt halten = Pause, `Esc` = schließen). Das Ergebnis wird 6 Stunden im Browser zwischengespeichert.
@@ -50,23 +52,40 @@ Die Card zeigt eine Vorschaukachel; Tippen öffnet den Rückblick als Vollbild-S
 | `title` | – | Eigener Titel auf Intro-Slide/Kachel |
 | `year` | aktuelles Jahr | Auszuwertendes Jahr |
 | `language` | `auto` | `auto`, `de`, `en` |
-| `sections` | alle | Liste aus `lights`, `switches`, `automations`, `backups`, `uptime`, `updates` |
+| `sections` | alle | Liste aus `lights`, `switches`, `energy`, `automations`, `backups`, `uptime`, `updates` |
 | `include_entities` | – | Nur diese Lichter/Schalter (Wildcards `*` möglich) |
 | `exclude_entities` | – | Entitäten ausschließen (Wildcards, gilt auch für Automationen/Updates) |
+| `exclude_labels` | – | Geräte/Entitäten mit diesen **Labels** werden überall ausgeschlossen (Label-Name oder -ID) |
 | `exclude_groups` | `true` | Licht-/Schaltergruppen ignorieren (sonst doppelt gezählt) |
 | `include_hidden` | `false` | Versteckte/Diagnose-Entitäten einbeziehen |
 | `uptime_entity` | auto | Timestamp-Sensor mit Startzeit, z. B. `sensor.uptime` |
 | `backup_event_entity` | `event.backup_automatic_backup` | Für Zähler erfolgreicher/fehlgeschlagener Backup-Läufe |
+| `energy_price_per_kwh` | – | Ersatzpreis, falls im Energie-Dashboard weder Kosten-Sensor noch Preis hinterlegt ist |
 | `restart_downtime_minutes` | `3` | Geschätzte Ausfallzeit je Neustart (für die Uptime-Quote) |
 | `automation_seconds_saved` | `10` | Annahme für die „gesparte Handarbeit“-Rechnung |
 | `cache_minutes` | `360` | Dauer des Browser-Caches |
 | `slide_duration` | `7` | Sekunden pro Slide |
 | `concurrency` | `3` | Parallele Abfragen an den Recorder |
 
+### Geräte per Label ausschließen
+
+1. *Einstellungen → Bereiche, Labels & Zonen → Labels*: Label anlegen, z. B. „Wrapped ignorieren“.
+2. Label an Entitäten **oder Geräte** hängen (Mehrfachauswahl in der Entitäten-/Geräteliste).
+3. In der Card eintragen (Name oder ID, mehrere möglich – oder im Karteneditor auswählen):
+
+```yaml
+type: custom:aeb-ha-wrapped-card
+exclude_labels:
+  - Wrapped ignorieren
+  - privat
+```
+
+Der Ausschluss gilt für Lichter, Schalter, Automationen, Updates und Energie-Geräte. Ein Label am Gerät gilt für alle seine Entitäten. Ausgeschlossene Energie-Geräte erscheinen nicht in der Stromfresser-Liste, ihr Verbrauch bleibt aber in den Gesamtsummen und wird nicht als „nicht zugeordnet“ gezählt. Wird ein Label nicht gefunden, steht ein Hinweis auf dem letzten Slide.
+
 Beispiel:
 
 ```yaml
-type: custom:year-wrapped-card
+type: custom:aeb-ha-wrapped-card
 title: Familie Müller
 year: 2026
 exclude_entities:
@@ -76,6 +95,8 @@ sections: [lights, switches, automations, updates]
 ```
 
 ## Voraussetzungen & Grenzen
+
+- **Energie:** nutzt die Konfiguration des Energie-Dashboards (`energy/get_prefs`) und die **Langzeitstatistik** – dafür ist *keine* lange Recorder-Aufbewahrung nötig. Geräte mit `included_in_stat` werden nicht doppelt gezählt. Kosten kommen aus dem Kosten-Sensor, sonst aus festem/Entitäts-Preis des Dashboards, sonst aus `energy_price_per_kwh`.
 
 - **Uptime:** benötigt die Integration *Uptime* (`sensor.uptime`) oder einen anderen Timestamp-Sensor mit Startzeit. Die Ausfallzeit pro Neustart wird geschätzt (siehe `restart_downtime_minutes`), die Quote ist daher eine Näherung.
 - **Backups:** benötigt Admin-Rechte (WebSocket `backup/info`). Für Nicht-Admins entfällt der Bereich.

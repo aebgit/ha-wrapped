@@ -5,7 +5,7 @@ globalThis.HTMLElement = class {};
 globalThis.customElements = { get: () => undefined, define() {} };
 globalThis.navigator = { language: "de-DE" };
 
-const C = require("../dist/ha-year-wrapped-card.js");
+const C = require("../dist/ha-wrapped.js");
 const { createMockHass, richFixture } = require("./mock-hass.js");
 
 const H = 3600000, D = 86400000, MIN = 60000;
@@ -137,11 +137,94 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
     assert.equal(b.auto, 1); approx(b.totalBytes, 100 * 1048576, 1);
   });
 
+
+  /* ---------- Energie ---------- */
+  await ok("analyzeEnergy: Autarkie, Hierarchie, Kosten", () => {
+    const row = (t, c) => ({ t, change: c });
+    const stats = {
+      imp: [row(L(0, 1), 10), row(L(0, 2), 20), row(L(1, 1), 5)],
+      cost: [row(L(0, 1), 3), row(L(0, 2), 6), row(L(1, 1), 1.5)],
+      exp: [row(L(5, 1), 30)], comp: [row(L(5, 1), 2.4)], pv: [row(L(5, 1), 100)],
+      a: [row(L(0, 1), 12)], a1: [row(L(0, 1), 4)], b: [row(L(0, 1), 8)],
+    };
+    const prefs = {
+      energy_sources: [
+        { type: "grid", flow_from: [{ stat_energy_from: "imp", stat_cost: "cost" }], flow_to: [{ stat_energy_to: "exp", stat_compensation: "comp" }] },
+        { type: "solar", stat_energy_from: "pv" },
+        { type: "gas", stat_energy_from: "gasx", number_energy_price: 0.1 },
+      ],
+      device_consumption: [{ stat_consumption: "a" }, { stat_consumption: "a1", included_in_stat: "a" }, { stat_consumption: "b", name: "Bee" }],
+    };
+    stats.gasx = [row(L(0, 1), 50)];
+    const E = C.analyzeEnergy(prefs, stats, { nameOf: (i) => i.toUpperCase(), priceOf: () => null, fallbackPrice: null, currency: "EUR", units: { gas: "m³", water: "m³" }, startMs: start, endMs: yEnd });
+    approx(E.imp, 35, 1e-9); approx(E.cost, 10.5, 1e-9); approx(E.exp, 30, 1e-9); approx(E.comp, 2.4, 1e-9);
+    approx(E.home, 35 + 100 - 30, 1e-9); approx(E.autarky, 1 - 35 / 105, 1e-9); approx(E.selfUse, 0.7, 1e-9);
+    approx(E.tracked, 20, 1e-9, "Kind-Gerät darf nicht doppelt zählen"); approx(E.untracked, 85, 1e-9);
+    assert.equal(E.peakDay.kwh, 20); assert.equal(E.busiestMonth, 0); approx(E.month[0], 30, 1e-9);
+    assert.equal(E.devices[0].name, "A"); assert.equal(E.devices.find((d) => d.name === "A1").child, true);
+    approx(E.gas.amount, 50, 1e-9); approx(E.gas.cost, 5, 1e-9);
+  });
+
+  await ok("analyzeEnergy: Preis-Fallback & leer", () => {
+    const prefs = { energy_sources: [{ type: "grid", flow_from: [{ stat_energy_from: "imp", entity_energy_price: "sensor.p" }] }], device_consumption: [] };
+    const E = C.analyzeEnergy(prefs, { imp: [{ t: L(0, 1), change: 10 }] }, { nameOf: (i) => i, priceOf: () => 0.3, fallbackPrice: null, currency: "EUR", units: {}, startMs: start, endMs: yEnd });
+    approx(E.cost, 3, 1e-9);
+    assert.equal(C.analyzeEnergy({ energy_sources: [] }, {}, { nameOf: (i) => i, priceOf: () => null, units: {}, startMs: start, endMs: yEnd }), null);
+  });
+
+  await ok("buildReport: Energie über WebSocket", async () => {
+    const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
+    const hass = createMockHass(fx);
+    const R = await C.buildReport(hass, { ...C.DEFAULTS, year: Y, sections: ["energy"] });
+    assert.deepEqual(R.warnings, []);
+    assert.ok(R.energy.imp > 1000 && R.energy.solar > 1000 && R.energy.cost > 100);
+    assert.equal(R.energy.devices[0].name, "Wärmepumpe");
+    console.log(`   Netz ${Math.round(R.energy.imp)} kWh, PV ${Math.round(R.energy.solar)} kWh, Autarkie ${(R.energy.autarky * 100).toFixed(0)} %, Kosten ${R.energy.cost.toFixed(0)} €`);
+    // ohne Energie-Dashboard
+    const h2 = createMockHass({ ...fx, energyPrefs: null });
+    const R2 = await C.buildReport(h2, { ...C.DEFAULTS, year: Y, sections: ["energy"] });
+    assert.ok(R2.warnings.some((w) => w.k === "no_energy") && !R2.energy);
+    C.buildSlides(R2, C.makeCtx(h2, C.DEFAULTS), C.DEFAULTS);
+  });
+
+
+  /* ---------- Labels ---------- */
+  await ok("Labels: Ausschluss per Entität-/Geräte-Label, ID oder Name, Energie ausgeblendet", async () => {
+    const hass = {
+      states: { "light.a": { attributes: {} }, "light.b": { attributes: {} }, "light.c": { attributes: {} }, "switch.d": { attributes: {} } },
+      entities: { "light.b": { labels: ["privat"] }, "light.c": { device_id: "dev1" }, "switch.d": { labels: ["x"] } },
+      devices: { dev1: { labels: ["l_2"] } },
+      labels: { privat: { label_id: "privat", name: "Privat" }, l_2: { label_id: "l_2", name: "Nicht zeigen" }, x: { label_id: "x", name: "Anderes" } },
+    };
+    const { ids, missing } = await C.resolveLabelIds(hass, ["PRIVAT", "nicht zeigen", "gibtsnicht"]);
+    assert.deepEqual([...ids].sort(), ["l_2", "privat"]); assert.deepEqual(missing, ["gibtsnicht"]);
+    const cfg = { ...C.DEFAULTS, _labelIds: ids };
+    assert.deepEqual(C.pickEntities(hass, cfg, "light", true), ["light.a"]);
+    assert.deepEqual(C.pickEntities(hass, cfg, "switch", true), ["switch.d"]);
+    // Registry nicht verfügbar -> Eintrag gilt als ID
+    const h2 = { ...hass, labels: undefined, callWS: async () => { throw new Error("denied"); } };
+    assert.deepEqual([...(await C.resolveLabelIds(h2, ["privat"])).ids], ["privat"]);
+    // Energie: ausgeschlossenes Gerät erscheint nicht in der Liste, zählt aber als erfasst
+    const rows = (c) => [{ t: L(0, 1), change: c }];
+    const prefs = { energy_sources: [{ type: "grid", flow_from: [{ stat_energy_from: "imp" }] }], device_consumption: [{ stat_consumption: "a" }, { stat_consumption: "b" }] };
+    const E = C.analyzeEnergy(prefs, { imp: rows(100), a: rows(30), b: rows(50) }, { nameOf: (i) => i, priceOf: () => null, units: {}, startMs: start, endMs: yEnd, isExcluded: (id) => id === "b" });
+    assert.deepEqual(E.devices.map((d) => d.name), ["a"]); approx(E.untracked, 20, 1e-9);
+    // End-to-End: Label-Ausschluss in buildReport
+    const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
+    fx.entities["light.flur"] = { labels: ["ignore"] };
+    const h3 = createMockHass(fx); h3.labels = { ignore: { label_id: "ignore", name: "Wrapped ignorieren" } };
+    const R = await C.buildReport(h3, { ...C.DEFAULTS, year: Y, sections: ["lights"], exclude_labels: ["wrapped ignorieren"] });
+    assert.equal(R.lights.count, 7);
+    assert.ok(!R.lights.top.some((x) => x.id === "light.flur"));
+    const R2 = await C.buildReport(h3, { ...C.DEFAULTS, year: Y, sections: ["lights"], exclude_labels: ["nope"] });
+    assert.ok(R2.warnings.some((w) => w.k === "label_missing"));
+  });
+
   /* ---------- Integration: buildReport + buildSlides ---------- */
   await ok("buildReport (reichhaltige Fixture, Vorjahr) + buildSlides", async () => {
     const fx = richFixture(Y, new Date(Y + 1, 0, 1).getTime());
     const hass = createMockHass(fx);
-    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "automations", "backups", "uptime", "updates"], include_entities: [], exclude_entities: [] };
+    const cfg = { ...C.DEFAULTS, year: Y, sections: ["lights", "switches", "energy", "automations", "backups", "uptime", "updates"], include_entities: [], exclude_entities: [] };
     const seen = [];
     const R = await C.buildReport(hass, cfg, (ph, f) => seen.push(f));
     assert.deepEqual(R.warnings, []);
@@ -160,7 +243,7 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
     for (const lang of ["de", "en"]) {
       const ctx = C.makeCtx({ language: lang, locale: { language: lang } }, { ...cfg, language: "auto" });
       const slides = C.buildSlides(R, ctx, cfg);
-      assert.ok(slides.length >= 12, "Slides: " + slides.length);
+      assert.ok(slides.length >= 16, "Slides: " + slides.length);
       slides.forEach((s) => assert.ok(!/undefined|NaN|\[object/.test(s.html), `Slide-HTML enthält undefined/NaN (${lang}): ` + s.html.slice(0, 200)));
     }
     console.log("   Lichter:", Math.round(R.lights.onMs / H), "h; Automationen:", R.automations.total, "; Updates:", R.updates.count, "(Ø", (R.updates.avgMs / D).toFixed(1), "d); Backups:", R.backups.count, "; Uptime:", (R.uptime.quota * 100).toFixed(3), "%");
