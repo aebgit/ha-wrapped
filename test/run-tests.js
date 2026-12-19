@@ -282,6 +282,7 @@ const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || "
       const ctx = C.makeCtx({ language: lang, locale: { language: lang } }, { ...cfg, language: "auto" });
       const slides = C.buildSlides(R, ctx, cfg);
       assert.equal(C.DEFAULTS.slide_duration, 5);
+      if (lang === "de") slides.forEach((s) => { const txt = s.html.replace(/<[^>]*>/g, " "); assert.ok(!/\d,\d/.test(txt), "Nachkommastelle gefunden: " + (txt.match(/.{0,25}\d,\d.{0,15}/) || [""])[0]); });
       slides.forEach((s) => assert.ok(s.scope && s.scope.from < s.scope.to, "Zeitraum fehlt"));
       assert.ok(slides.length >= 20, "Slides: " + slides.length);
       slides.forEach((s) => assert.ok(!/undefined|NaN|\[object/.test(s.html), `Slide-HTML enthält undefined/NaN (${lang}): ` + s.html.slice(0, 200)));

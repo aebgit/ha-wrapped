@@ -1047,8 +1047,9 @@
     lang = String(lang).slice(0, 2) === "de" ? "de" : "en";
     const locale = lang === "de" ? "de-DE" : (hass && hass.locale && hass.locale.language) || "en";
     const tr = (de, en) => (lang === "de" ? de : en);
-    const nf = {};
-    const num = (n, d = 0) => (nf[d] = nf[d] || new Intl.NumberFormat(locale, { minimumFractionDigits: d, maximumFractionDigits: d })).format(n);
+    // Alle Zahlen werden ohne Nachkommastellen angezeigt (ein zweites Argument wird bewusst ignoriert).
+    const nf0 = new Intl.NumberFormat(locale, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+    const num = (n) => nf0.format(Math.round(n) || 0);
     const F = {
       n: (v, d = 0) => num(v, d),
       date: (ms, o = { day: "numeric", month: "long" }) => new Date(ms).toLocaleDateString(locale, o),
@@ -1057,15 +1058,15 @@
       month: (i) => new Date(2021, i, 1).toLocaleDateString(locale, { month: "long" }),
       dow: (i) => new Date(2021, 0, 4 + i).toLocaleDateString(locale, { weekday: "long" }),
       hr: (h) => (lang === "de" ? `${h} Uhr` : new Date(2021, 0, 1, h).toLocaleTimeString(locale, { hour: "numeric" })),
-      dur: (ms) => {
+      dur: (ms, whole = false) => {
         if (ms < 90 * MIN) return `${num(Math.max(1, Math.round(ms / MIN)))} ${tr("Min.", "min")}`;
-        if (ms < 48 * HOUR) return `${num(ms / HOUR, ms < 10 * HOUR ? 1 : 0)} ${tr("Std.", "h")}`;
-        return `${num(ms / DAY, ms < 10 * DAY ? 1 : 0)} ${tr("Tage", "days")}`;
+        if (ms < 48 * HOUR) return `${num(ms / HOUR, !whole && ms < 10 * HOUR ? 1 : 0)} ${tr("Std.", "h")}`;
+        return `${num(ms / DAY, !whole && ms < 10 * DAY ? 1 : 0)} ${tr("Tage", "days")}`;
       },
       dateNum: (ms) => new Date(ms).toLocaleDateString(locale, { day: "2-digit", month: "2-digit", year: "numeric" }),
       money: (v, cur) => {
-        try { return new Intl.NumberFormat(locale, { style: "currency", currency: cur || "EUR" }).format(v); }
-        catch (e) { return `${num(v, 2)} ${cur || ""}`; }
+        try { return new Intl.NumberFormat(locale, { style: "currency", currency: cur || "EUR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(v); }
+        catch (e) { return `${num(v)} ${cur || ""}`; }
       },
       monthN: (i) => new Date(2021, i, 1).toLocaleDateString(locale, { month: "narrow" }),
       bytes: (b) => {
@@ -1123,7 +1124,7 @@
     const kick = (t) => `<div class="kick rise" style="--i:0">${esc(t)}</div>`;
     const line = (html, i = 1, cls = "") => `<p class="line rise ${cls}" style="--i:${i}">${html}</p>`;
     const big = (v, d, unit, i = 2) =>
-      `<div class="big rise" style="--i:${i}"><span class="count" data-v="${v}" data-d="${d}">0</span>${unit ? `<span class="unit">${esc(unit)}</span>` : ""}</div>`;
+      `<div class="big rise" style="--i:${i}"><span class="count" data-v="${Math.round(v) || 0}" data-d="0">0</span>${unit ? `<span class="unit">${esc(unit)}</span>` : ""}</div>`;
     const b = (x) => `<b>${esc(x)}</b>`;
     const one = (n) => n === 1;
     const list = (items, fmt, i0 = 4) => {
@@ -1435,15 +1436,15 @@
         9,
         `${kick(tr("Dauerläufer", "Long-distance runner"))}
          ${line(tr("Dein Home Assistant war grob zu", "Home Assistant was up roughly"), 1)}
-         ${big((Math.floor(U.quota * 10000) / 100).toFixed(2), 2, "%")}
+         ${big(Math.floor(U.quota * 100), 0, "%")}
          ${line(tr("verfügbar", "of the time"), 3, "dim")}
          ${tiles([
            [F.n(U.restarts), U.restarts === 1 ? tr("Neustart", "restart") : tr("Neustarts", "restarts")],
-           [F.dur(U.longestMs), tr("Längste Laufzeit", "Longest run")],
-           [U.avgMs != null ? F.dur(U.avgMs) : "–", tr("Ø zwischen Neustarts", "Avg. between restarts")],
+           [F.dur(U.longestMs, true), tr("Längste Laufzeit", "Longest run")],
+           [U.avgMs != null ? F.dur(U.avgMs, true) : "–", tr("Ø zwischen Neustarts", "Avg. between restarts")],
          ], 4)}
          ${U.busiestMonth != null && U.restarts > 1 ? line(tr(`🔄 Die meisten Neustarts: ${b(F.month(U.busiestMonth))} (${F.n(U.month[U.busiestMonth])}×)`, `🔄 Most restarts: ${b(F.month(U.busiestMonth))} (${F.n(U.month[U.busiestMonth])}×)`), 7, "dim") : ""}
-         ${R.partial && U.currentMs != null ? line(tr(`🟢 Aktuell läuft er seit ${b(F.dur(U.currentMs))}`, `🟢 Currently running for ${b(F.dur(U.currentMs))}`), 8, "dim") : ""}
+         ${R.partial && U.currentMs != null ? line(tr(`🟢 Aktuell läuft er seit ${b(F.dur(U.currentMs, true))}`, `🟢 Currently running for ${b(F.dur(U.currentMs, true))}`), 8, "dim") : ""}
          ${line(tr(`Verfügbarkeit geschätzt: ${U.downtimeAssumedMin} Min. Ausfall pro Neustart.`, `Availability estimated: ${U.downtimeAssumedMin} min downtime per restart.`), 9, "dim fine")}`
       );
     }
@@ -1484,7 +1485,7 @@
     if (E && E.imp > 0) tl.push([`${F.n(E.imp)} kWh`, E.cost != null ? `${tr("Strom", "Power")} · ${F.money(E.cost, E.currency)}` : tr("Strom", "Power")]);
     if (A && A.total) tl.push([F.n(A.total), tr("Automations-Läufe", "Automation runs")]);
     if (B) tl.push([F.n(B.count), "Backups"]);
-    if (U) tl.push([`${F.n(Math.floor(U.quota * 10000) / 100, 2)} %`, "Uptime"]);
+    if (U) tl.push([`${F.n(Math.floor(U.quota * 100))} %`, "Uptime"]);
     if (Up && Up.entityCount) tl.push([F.n(Up.count), "Updates"]);
     const warnTxt = R.warnings
       .map((w) => {
