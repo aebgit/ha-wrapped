@@ -13,7 +13,7 @@
   const DAY = 864e5;
   const HOUR = 36e5;
   const MIN = 6e4;
-  const SECTIONS = ["lights", "switches", "automations", "backups", "uptime", "updates"];
+  const SECTIONS = ["lights", "switches", "energy", "automations", "backups", "uptime", "updates"];
   const BAD = new Set(["unavailable", "unknown"]);
 
   const DEFAULTS = {
@@ -28,6 +28,7 @@
     uptime_entity: null,
     backup_event_entity: "event.backup_automatic_backup",
     restart_downtime_minutes: 3,
+    energy_price_per_kwh: null,
     automation_seconds_saved: 10,
     cache_minutes: 360,
     slide_duration: 7,
@@ -591,6 +592,158 @@
     };
   }
 
+
+  /* ------------------------------------------------------------------ */
+  /* Auswertung: Energie (Energie-Dashboard + Langzeitstatistik)         */
+  /* ------------------------------------------------------------------ */
+
+  function energyStatIds(prefs) {
+    const ids = new Set();
+    const add = (x) => x && ids.add(x);
+    ((prefs && prefs.energy_sources) || []).forEach((s) => {
+      if (s.type === "grid") {
+        (s.flow_from || []).forEach((f) => { add(f.stat_energy_from); add(f.stat_cost); });
+        (s.flow_to || []).forEach((f) => { add(f.stat_energy_to); add(f.stat_compensation); });
+      } else {
+        add(s.stat_energy_from); add(s.stat_energy_to); add(s.stat_cost);
+      }
+    });
+    ((prefs && prefs.device_consumption) || []).forEach((d) => add(d.stat_consumption));
+    return [...ids];
+  }
+
+  function normStatRows(list) {
+    return (list || [])
+      .map((r) => {
+        let t = r.start;
+        if (typeof t === "string") t = Date.parse(t);
+        else if (t < 1e12) t *= 1000;
+        return { t, change: Number(r.change) };
+      })
+      .filter((r) => Number.isFinite(r.t) && Number.isFinite(r.change));
+  }
+
+  async function fetchStatistics(hass, ids, startMs, endMs, concurrency, onProgress) {
+    const batches = [];
+    for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
+    const results = await pool(
+      batches.map((b) => async () => {
+        const msg = {
+          type: "recorder/statistics_during_period",
+          start_time: new Date(startMs).toISOString(),
+          end_time: new Date(endMs).toISOString(),
+          statistic_ids: b,
+          period: "day",
+          types: ["change"],
+          units: { energy: "kWh", volume: "m³" },
+        };
+        try {
+          return await hass.callWS(msg);
+        } catch (e) {
+          delete msg.units;
+          return hass.callWS(msg);
+        }
+      }),
+      concurrency,
+      onProgress
+    );
+    const stats = {};
+    let failed = 0;
+    results.forEach((r) => {
+      if (!r || r.__error) { failed++; return; }
+      for (const [id, rows] of Object.entries(r)) stats[id] = normStatRows(rows);
+    });
+    return { stats, failed, jobs: batches.length };
+  }
+
+  async function energyUnits(hass, prefs) {
+    const out = { gas: "m³", water: "m³" };
+    const gas = ((prefs && prefs.energy_sources) || []).find((s) => s.type === "gas");
+    if (!gas || !gas.stat_energy_from) return out;
+    try {
+      const meta = await hass.callWS({ type: "recorder/get_statistics_metadata", statistic_ids: [gas.stat_energy_from] });
+      const m = Array.isArray(meta) ? meta[0] : null;
+      if (m && (m.unit_class === "energy" || /^k?wh$/i.test(m.statistics_unit_of_measurement || ""))) out.gas = "kWh";
+    } catch (e) { /* Standard */ }
+    return out;
+  }
+
+  /**
+   * prefs = Ergebnis von energy/get_prefs, stats = { statistic_id: [{t, change}] }.
+   * info: { nameOf(id), priceOf(entity_id) -> Zahl|null, fallbackPrice, currency, units, startMs, endMs }
+   */
+  function analyzeEnergy(prefs, stats, info) {
+    const rowsOf = (id) => (id && stats[id]) || [];
+    const sumOf = (id) => rowsOf(id).reduce((a, r) => a + r.change, 0);
+    const hasStat = (id) => rowsOf(id).length > 0;
+    const days = {};
+    const month = z(12);
+    const E = { imp: 0, exp: 0, solar: 0, battIn: 0, battOut: 0, cost: null, comp: null, gas: null, water: null, currency: info.currency || "EUR" };
+    const costOf = (f, kwh, costKey) => {
+      if (f[costKey] && hasStat(f[costKey])) return sumOf(f[costKey]);
+      const p = f.number_energy_price != null ? Number(f.number_energy_price) : info.priceOf(f.entity_energy_price);
+      const price = p != null && Number.isFinite(p) ? p : info.fallbackPrice;
+      return price != null ? kwh * price : null;
+    };
+    const addCost = (cur, v) => (v == null ? cur : (cur == null ? 0 : cur) + v);
+    for (const s of (prefs && prefs.energy_sources) || []) {
+      if (s.type === "grid") {
+        (s.flow_from || []).forEach((f) => {
+          const kwh = sumOf(f.stat_energy_from);
+          E.imp += kwh;
+          rowsOf(f.stat_energy_from).forEach((r) => {
+            const k = dayKey(r.t);
+            days[k] = (days[k] || 0) + r.change;
+            month[new Date(r.t).getMonth()] += r.change;
+          });
+          E.cost = addCost(E.cost, costOf(f, kwh, "stat_cost"));
+        });
+        (s.flow_to || []).forEach((f) => {
+          const kwh = sumOf(f.stat_energy_to);
+          E.exp += kwh;
+          E.comp = addCost(E.comp, costOf(f, kwh, "stat_compensation"));
+        });
+      } else if (s.type === "solar") {
+        E.solar += sumOf(s.stat_energy_from);
+      } else if (s.type === "battery") {
+        E.battOut += sumOf(s.stat_energy_from);
+        E.battIn += sumOf(s.stat_energy_to);
+      } else if (s.type === "gas" || s.type === "water") {
+        const amount = sumOf(s.stat_energy_from);
+        const cost = costOf(s, amount, "stat_cost");
+        const prev = E[s.type] || { amount: 0, cost: null, unit: s.type === "gas" ? info.units.gas : info.units.water };
+        E[s.type] = { amount: prev.amount + amount, cost: addCost(prev.cost, cost), unit: prev.unit };
+      }
+    }
+    E.home = Math.max(0, E.imp + E.solar - E.exp + E.battOut - E.battIn);
+    E.autarky = E.home > 0 ? clamp(1 - E.imp / E.home, 0, 1) : null;
+    E.selfUse = E.solar > 0 ? clamp((E.solar - E.exp) / E.solar, 0, 1) : null;
+    E.days = Math.max(1, (info.endMs - info.startMs) / DAY);
+    E.month = month;
+    E.busiestMonth = E.imp > 0 ? argmax(month) : null;
+    const pk = Object.entries(days).reduce((m, [k, v]) => (!m || v > m.kwh ? { key: k, kwh: v } : m), null);
+    E.peakDay = pk && pk.kwh > 0 ? pk : null;
+    const devs = ((prefs && prefs.device_consumption) || []).map((d) => ({
+      id: d.stat_consumption,
+      name: d.name || info.nameOf(d.stat_consumption),
+      parent: d.included_in_stat || null,
+      kwh: sumOf(d.stat_consumption),
+    }));
+    const idSet = new Set(devs.map((d) => d.id));
+    const topLevel = devs.filter((d) => !d.parent || !idSet.has(d.parent));
+    E.tracked = sum(topLevel.map((d) => d.kwh));
+    E.untracked = Math.max(0, (E.home || E.tracked) - E.tracked);
+    E.avgPrice = E.cost != null && E.imp > 0 ? E.cost / E.imp : null;
+    E.devices = devs
+      .filter((d) => d.kwh > 0)
+      .sort((a, b) => b.kwh - a.kwh)
+      .slice(0, 8)
+      .map((d) => ({ name: d.name, kwh: d.kwh, child: !!(d.parent && idSet.has(d.parent)) }));
+    E.deviceCount = devs.length;
+    const has = E.imp > 0 || E.solar > 0 || E.devices.length || E.gas || E.water;
+    return has ? E : null;
+  }
+
   /* ------------------------------------------------------------------ */
   /* Report-Aufbau                                                      */
   /* ------------------------------------------------------------------ */
@@ -641,6 +794,7 @@
     const want = new Set(cfg.sections);
     const phases = [];
     if (want.has("lights") || want.has("switches")) phases.push(["onoff", "Lichter & Schalter", "Lights & switches"]);
+    if (want.has("energy")) phases.push(["energy", "Energie", "Energy"]);
     if (want.has("automations")) phases.push(["automations", "Automationen", "Automations"]);
     if (want.has("updates")) phases.push(["updates", "Updates", "Updates"]);
     if (want.has("uptime")) phases.push(["uptime", "Uptime", "Uptime"]);
@@ -674,6 +828,29 @@
             R.lights = want.has("lights") && parts.light.length ? stripAgg(L) : null;
             R.switches = want.has("switches") && parts.switch.length ? stripAgg(S) : null;
             R.combined = C;
+          }
+        } else if (ph[0] === "energy") {
+          let prefs = null;
+          try {
+            prefs = await hass.callWS({ type: "energy/get_prefs" });
+          } catch (e) { /* nicht konfiguriert */ }
+          const ids = energyStatIds(prefs);
+          if (!ids.length) {
+            R.warnings.push({ k: "no_energy" });
+          } else {
+            const { stats, failed, jobs } = await fetchStatistics(hass, ids, startMs, endMs, cfg.concurrency, prog(pi));
+            if (failed) R.warnings.push({ k: "failed", n: failed, of: jobs, what: "energy" });
+            const units = await energyUnits(hass, prefs);
+            R.energy = analyzeEnergy(prefs, stats, {
+              nameOf: (id) => (hass.states[id] && hass.states[id].attributes.friendly_name) || id,
+              priceOf: (eid) => {
+                const v = eid && hass.states[eid] ? parseFloat(hass.states[eid].state) : NaN;
+                return Number.isFinite(v) ? v : null;
+              },
+              fallbackPrice: cfg.energy_price_per_kwh != null ? Number(cfg.energy_price_per_kwh) : null,
+              currency: (hass.config && hass.config.currency) || "EUR",
+              units, startMs, endMs,
+            });
           }
         } else if (ph[0] === "automations") {
           const ids = pickEntities(hass, cfg, "automation", false);
@@ -779,6 +956,11 @@
         if (ms < 48 * HOUR) return `${num(ms / HOUR, ms < 10 * HOUR ? 1 : 0)} ${tr("Std.", "h")}`;
         return `${num(ms / DAY, ms < 10 * DAY ? 1 : 0)} ${tr("Tage", "days")}`;
       },
+      money: (v, cur) => {
+        try { return new Intl.NumberFormat(locale, { style: "currency", currency: cur || "EUR" }).format(v); }
+        catch (e) { return `${num(v, 2)} ${cur || ""}`; }
+      },
+      monthN: (i) => new Date(2021, i, 1).toLocaleDateString(locale, { month: "narrow" }),
       bytes: (b) => {
         if (b >= 1073741824) return `${num(b / 1073741824, 1)} GB`;
         return `${num(b / 1048576, b >= 104857600 ? 0 : 1)} MB`;
@@ -798,6 +980,7 @@
       else if (early >= 0.22) out.push(["🐦", tr("Frühaufsteher", "Early bird")]);
       else if (eve >= 0.4) out.push(["🌇", tr("Abendlicht-Fan", "Evening glow fan")]);
     }
+    if (R.energy && R.energy.autarky != null && R.energy.solar > 0 && R.energy.autarky >= 0.5) out.push(["☀️", tr("Sonnenkönig", "Solar champion")]);
     const A = R.automations;
     if (A) {
       const per = A.total / Math.max(1, (R.endMs - R.startMs) / DAY);
@@ -842,13 +1025,14 @@
         )
         .join("")}</ol>`;
     };
-    const hoursChart = (arr, i = 4) => {
-      const max = Math.max(...arr, 1);
+    const barsChart = (arr, labels, i = 4) => {
+      const max = Math.max(...arr, 1e-9);
       const pk = argmax(arr);
       return `<div class="hours rise" style="--i:${i}">${arr
         .map((v, h) => `<span class="${h === pk ? "pk" : ""}" style="--h:${((v / max) * 100).toFixed(1)}%;--k:${h}"></span>`)
-        .join("")}</div><div class="hlab rise" style="--i:${i}"><span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>`;
+        .join("")}</div><div class="hlab rise" style="--i:${i}">${labels.map((l) => `<span>${esc(l)}</span>`).join("")}</div>`;
     };
+    const hoursChart = (arr, i = 4) => barsChart(arr, ["0", "6", "12", "18", "23"], i);
     const tiles = (arr, i0 = 3) =>
       `<div class="tiles">${arr
         .map(
@@ -941,6 +1125,76 @@
            [F.month(pkM), tr("Aktivster Monat", "Busiest month")],
          ], 4)}`
       );
+    }
+
+    /* Energie */
+    const E = R.energy;
+    if (E) {
+      const mny = (v) => F.money(v, E.currency);
+      const dkey = (k) => F.date(Date.parse(k + "T12:00:00"));
+      if (E.imp > 0) {
+        push(
+          9,
+          `${kick(tr("Dein Stromverbrauch", "Your electricity"))}
+           ${line(tr("Aus dem Netz hast du bezogen:", "You drew from the grid:"), 1)}
+           ${big(Math.round(E.imp), 0, "kWh")}
+           ${line(
+             E.cost != null
+               ? tr(`Das kostete ${b(mny(E.cost))} – im Schnitt ${b(F.n(E.imp / E.days, 1) + " kWh")} bzw. ${b(mny(E.cost / E.days))} pro Tag.`, `That cost ${b(mny(E.cost))} – on average ${b(F.n(E.imp / E.days, 1) + " kWh")} or ${b(mny(E.cost / E.days))} per day.`)
+               : tr(`Im Schnitt ${b(F.n(E.imp / E.days, 1) + " kWh")} pro Tag.`, `On average ${b(F.n(E.imp / E.days, 1) + " kWh")} per day.`),
+             3
+           )}
+           ${E.peakDay ? line(tr(`🔌 Stromreichster Tag: ${b(dkey(E.peakDay.key))} mit ${b(F.n(E.peakDay.kwh, 1) + " kWh")}`, `🔌 Peak day: ${b(dkey(E.peakDay.key))} with ${b(F.n(E.peakDay.kwh, 1) + " kWh")}`), 4, "dim") : ""}
+           ${E.busiestMonth != null ? line(tr(`📅 Verbrauchsstärkster Monat: ${b(F.month(E.busiestMonth))} (${F.n(E.month[E.busiestMonth])} kWh)`, `📅 Highest month: ${b(F.month(E.busiestMonth))} (${F.n(E.month[E.busiestMonth])} kWh)`), 5, "dim") : ""}
+           ${E.exp > 0 && E.solar <= 0 ? line(tr(`↩️ Eingespeist: ${b(F.n(E.exp) + " kWh")}`, `↩️ Fed in: ${b(F.n(E.exp) + " kWh")}`), 6, "dim") : ""}`
+        );
+      }
+      if (E.solar > 0) {
+        push(
+          1,
+          `${kick(tr("Sonnenernte", "Solar harvest"))}
+           ${line(tr("Deine Anlage hat erzeugt:", "Your solar system produced:"), 1)}
+           ${big(Math.round(E.solar), 0, "kWh")}
+           ${tiles([
+             [E.autarky != null ? `${F.n(E.autarky * 100)} %` : "–", tr("Autarkie", "Self-sufficiency")],
+             [E.selfUse != null ? `${F.n(E.selfUse * 100)} %` : "–", tr("Eigenverbrauch", "Self-consumption")],
+             [`${F.n(E.exp)} kWh`, tr("eingespeist", "fed in")],
+           ], 3)}
+           ${E.comp != null && E.comp > 0 ? line(tr(`💶 Einspeisevergütung: ${b(mny(E.comp))}`, `💶 Feed-in revenue: ${b(mny(E.comp))}`), 6, "dim") : ""}`
+        );
+      }
+      if (E.devices.length) {
+        const top = E.devices[0];
+        const share = (kwh) => (E.home > 0 ? ` (${F.n((kwh / E.home) * 100)} %)` : "");
+        push(
+          4,
+          `${kick(tr("Die Stromfresser", "Energy hogs"))}
+           ${line(b(top.name), 1, "hero")}
+           ${line(tr(`${b(F.n(top.kwh) + " kWh")}${share(top.kwh)}${E.avgPrice != null ? ` – ca. ${b(mny(top.kwh * E.avgPrice))}` : ""}`, `${b(F.n(top.kwh) + " kWh")}${share(top.kwh)}${E.avgPrice != null ? ` – approx. ${b(mny(top.kwh * E.avgPrice))}` : ""}`), 2, "dim")}
+           ${list(E.devices.slice(0, 5).map((x) => ({ name: (x.child ? "↳ " : "") + x.name, v: x.kwh, kwh: x.kwh })), (x) => `${F.n(x.kwh)} kWh`, 3)}
+           ${E.home > 0 && E.untracked > 0 ? line(tr(`🕵️ Nicht zugeordnet: ${b(F.n(E.untracked) + " kWh")} (${F.n((E.untracked / E.home) * 100)} %)`, `🕵️ Untracked: ${b(F.n(E.untracked) + " kWh")} (${F.n((E.untracked / E.home) * 100)} %)`), 9, "dim") : ""}`
+        );
+      }
+      if (E.imp > 0 && sum(E.month) > 0) {
+        push(
+          2,
+          `${kick(tr("Dein Stromjahr", "Your electricity year"))}
+           ${line(tr(`Am meisten Strom hast du im ${b(F.month(argmax(E.month)))} bezogen.`, `You drew the most power in ${b(F.month(argmax(E.month)))}.`), 1)}
+           ${barsChart(E.month, Array.from({ length: 12 }, (_, i) => F.monthN(i)), 2)}
+           ${E.home > 0 ? line(tr(`🏠 Gesamter Hausverbrauch: ${b(F.n(E.home) + " kWh")}`, `🏠 Total home consumption: ${b(F.n(E.home) + " kWh")}`), 5, "dim") : ""}`
+        );
+      }
+      if ((E.gas && E.gas.amount > 0) || (E.water && E.water.amount > 0)) {
+        const t = [];
+        if (E.gas && E.gas.amount > 0) t.push([`${F.n(E.gas.amount)} ${E.gas.unit}`, tr("Gas", "Gas") + (E.gas.cost != null ? ` · ${mny(E.gas.cost)}` : "")]);
+        if (E.water && E.water.amount > 0) t.push([`${F.n(E.water.amount, 1)} ${E.water.unit}`, tr("Wasser", "Water") + (E.water.cost != null ? ` · ${mny(E.water.cost)}` : "")]);
+        push(
+          7,
+          `${kick(tr("Gas & Wasser", "Gas & water"))}
+           ${line(tr("Das hast du außerdem verbraucht:", "You also used:"), 1)}
+           ${tiles(t, 2)}`
+        );
+      }
     }
 
     /* Automationen */
@@ -1053,6 +1307,7 @@
     const tl = [];
     if (R.lights && R.lights.onMs) tl.push([F.n(Math.round(R.lights.onMs / HOUR)), tr("Licht-Stunden", "Light hours")]);
     if (C && C.ons + C.offs) tl.push([F.n(C.ons + C.offs), tr("Schaltvorgänge", "Switch events")]);
+    if (E && E.imp > 0) tl.push([`${F.n(E.imp)} kWh`, E.cost != null ? `${tr("Strom", "Power")} · ${F.money(E.cost, E.currency)}` : tr("Strom", "Power")]);
     if (A && A.total) tl.push([F.n(A.total), tr("Automations-Läufe", "Automation runs")]);
     if (B) tl.push([F.n(B.count), "Backups"]);
     if (U) tl.push([`${F.n(Math.floor(U.quota * 10000) / 100, 2)} %`, "Uptime"]);
@@ -1060,6 +1315,7 @@
     const warnTxt = R.warnings
       .map((w) => {
         if (w.k === "no_backup") return tr("Backups: keine Berechtigung oder Backup-Integration fehlt.", "Backups: no permission or backup integration missing.");
+        if (w.k === "no_energy") return tr("Energie: Energie-Dashboard ist nicht konfiguriert.", "Energy: Energy dashboard is not configured.");
         if (w.k === "no_uptime") return tr("Uptime: keine Uptime-Entität gefunden (Integration „Uptime“ hinzufügen).", "Uptime: no uptime entity found (add the “Uptime” integration).");
         if (w.k === "failed") return tr(`${w.n} von ${w.of} Abfragen (${w.what}) sind fehlgeschlagen – Zahlen können zu niedrig sein.`, `${w.n} of ${w.of} queries (${w.what}) failed – numbers may be too low.`);
         return tr(`Fehler bei ${w.what}.`, `Error in ${w.what}.`);
@@ -1215,7 +1471,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
               select: {
                 multiple: true, mode: "list",
                 options: [
-                  opt("lights", "Lichter", "Lights"), opt("switches", "Schalter", "Switches"),
+                  opt("lights", "Lichter", "Lights"), opt("switches", "Schalter", "Switches"), opt("energy", "Energie", "Energy"),
                   opt("automations", "Automationen", "Automations"), opt("backups", "Backups", "Backups"),
                   opt("uptime", "Uptime", "Uptime"), opt("updates", "Updates", "Updates"),
                 ],
@@ -1482,7 +1738,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       DEFAULTS, makeCtx, buildReport, buildSlides, awards, cleanRows, analyzeOnOff, aggregateOnOff, analyzeAutomations,
-      analyzeBackups, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
+      analyzeBackups, analyzeEnergy, energyStatIds, analyzeUptime, analyzeUpdateEntity, aggregateUpdates, mergeParts, normRows, monthChunks, pickEntities, globToRegExp,
     };
   }
 })();
