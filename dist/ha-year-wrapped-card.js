@@ -1118,14 +1118,15 @@ dialog.story::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(8px)}
 .seg i{display:block;height:100%;background:#fff;transform:scaleX(0);transform-origin:left}
 .x{position:absolute;top:6px;right:8px;z-index:7;background:rgba(0,0,0,.25);color:#fff;border:0;width:36px;height:36px;border-radius:50%;font-size:18px;cursor:pointer}
 .x:focus-visible,.actions button:focus-visible{outline:2px solid #fff;outline-offset:2px}
-.slide{position:absolute;inset:0;padding:72px 28px 40px;display:flex;flex-direction:column;justify-content:center;gap:14px;
-  opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;overflow:hidden auto;
+.slide{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;overflow:hidden;
   background:linear-gradient(160deg,var(--a),var(--b))}
+.sc{position:relative;z-index:1;height:100%;padding:72px 28px 40px;display:flex;flex-direction:column;justify-content:safe center;gap:14px;
+  overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
+.sc::-webkit-scrollbar{display:none}
 .slide.active{opacity:1;visibility:visible}
 .slide::before,.slide::after{content:"";position:absolute;width:75%;aspect-ratio:1;border-radius:50%;filter:blur(44px);opacity:.28;z-index:0;animation:drift 14s ease-in-out infinite alternate;pointer-events:none}
 .slide::before{background:var(--hi);top:-18%;right:-28%}
 .slide::after{background:var(--a);bottom:-22%;left:-28%;animation-delay:-7s;filter:blur(50px);opacity:.6}
-.slide>*{position:relative;z-index:1}
 .kick{font-size:13px;letter-spacing:.16em;text-transform:uppercase;font-weight:800;opacity:.85}
 .line{font-size:20px;line-height:1.35;margin:0;font-weight:600}
 .line b{color:var(--hi)}
@@ -1394,7 +1395,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       const bars = this.shadowRoot.querySelector(".bars");
       const host = this.shadowRoot.querySelector(".slides");
       bars.innerHTML = this._slides.map(() => `<div class="seg"><i></i></div>`).join("");
-      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}">${s.html}</section>`).join("");
+      host.innerHTML = this._slides.map((s) => `<section class="slide t${s.theme}"><div class="sc">${s.html}</div></section>`).join("");
       this._segs = [...bars.querySelectorAll(".seg i")];
       this._els = [...host.querySelectorAll(".slide")];
       this._setLoader(false);
@@ -1408,7 +1409,7 @@ ${THEMES.map((t, i) => `.t${i}{--a:${t[0]};--b:${t[1]};--hi:${t[2]}}`).join("\n"
       this._elapsed = 0;
       this._last = null;
       this._countUp(this._els[this._idx]);
-      this._els[this._idx].scrollTop = 0;
+      { const sc = this._els[this._idx].querySelector(".sc"); if (sc) sc.scrollTop = 0; }
       cancelAnimationFrame(this._raf);
       this._playing = true;
       const loop = (ts) => {
